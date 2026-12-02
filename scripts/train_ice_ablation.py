@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 import random
+import shutil
 import time
 from bisect import bisect_right
 from pathlib import Path
@@ -202,7 +203,7 @@ def main():
         beta=cfg["beta"], epsilon=cfg["epsilon"], epsilon_high=treatment["epsilon_high"],
         num_iterations=treatment["num_iterations"], loss_type=loss, scale_rewards=scale,
         mask_truncated_completions=treatment["overlong_filtering"], bf16=True, gradient_checkpointing=True,
-        logging_steps=1, save_strategy="steps", save_steps=100, save_total_limit=2,
+        logging_steps=1, save_strategy="steps", save_steps=100, save_total_limit=1,
         report_to="none", remove_unused_columns=False,
         model_init_kwargs={"revision": cfg["model_revision"], "dtype": torch.float32},
     )
@@ -223,6 +224,10 @@ def main():
     finished = ledger.tokens >= target
     if finished:
         trainer.save_model(str(output / "model"))
+        # Keep the full training log, then drop the resumable checkpoints (about 17 GB each).
+        trainer.state.save_to_json(str(output / "trainer_state-final.json"))
+        for stale in trainer_dir.glob("checkpoint-*"):
+            shutil.rmtree(stale)
     summary = {
         "experiment": name, "status": "budget_reached" if finished else "continue",
         "optimizer_steps": trainer.state.global_step,
