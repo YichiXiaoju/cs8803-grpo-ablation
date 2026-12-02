@@ -6,7 +6,7 @@ update per rollout the importance ratio is exactly 1, so clipping can never fire
 """
 
 BASE_KEYS = ("experiment", "loss_type", "scale_rewards", "dynamic_sampling")
-OPTIONAL_KEYS = ("epsilon_high", "num_iterations", "overlong_filtering", "overlong_penalty")
+OPTIONAL_KEYS = ("epsilon_high", "num_iterations", "overlong_filtering", "overlong_penalty", "learning_rate")
 MULTI_UPDATE = ("E4C", "E4", "E6", "E8")
 
 # arm -> (loss_type, scale_rewards, dynamic_sampling, required optional fields)
@@ -40,16 +40,26 @@ def validate_treatment(overrides: dict) -> dict:
     for key, value in extra.items():
         if overrides.get(key) != value:
             raise ValueError(f"{name} requires {key}={value!r}.")
-    if keys - set(BASE_KEYS) - set(extra) - {"num_iterations"}:
-        raise ValueError(f"{name} does not accept these fields: {sorted(keys - set(BASE_KEYS) - set(extra) - {'num_iterations'})}")
+    tunable = {"num_iterations", "learning_rate"}
+    if keys - set(BASE_KEYS) - set(extra) - tunable:
+        raise ValueError(f"{name} does not accept these fields: {sorted(keys - set(BASE_KEYS) - set(extra) - tunable)}")
     iterations = overrides.get("num_iterations", 1)
     if name in MULTI_UPDATE and (not isinstance(iterations, int) or iterations < 2):
         raise ValueError(f"{name} requires num_iterations >= 2")
     if name not in MULTI_UPDATE and "num_iterations" in overrides:
         raise ValueError(f"{name} uses one update per rollout; remove num_iterations")
+    # Multi-update arms may lower the peak LR so K reused updates do not multiply the
+    # per-rollout step size (the K=4, LR=1e-6 runs of E4C/E4 diverged).
+    lr = overrides.get("learning_rate")
+    if lr is not None:
+        if name not in MULTI_UPDATE:
+            raise ValueError(f"{name} uses the E0 learning rate; remove learning_rate")
+        if isinstance(lr, bool) or not isinstance(lr, (int, float)) or not 0 < lr <= 1e-6:
+            raise ValueError("learning_rate must be in (0, 1e-6], the E0 peak")
     return {
         "epsilon_high": overrides.get("epsilon_high"),
         "num_iterations": iterations,
         "overlong_filtering": bool(overrides.get("overlong_filtering", False)),
         "overlong_penalty": bool(overrides.get("overlong_penalty", False)),
+        "learning_rate": None if lr is None else float(lr),
     }

@@ -21,7 +21,8 @@ def test_every_arm_validates(name):
 def test_original_arms_unchanged():
     assert validate_treatment({"experiment": "E5", "loss_type": "grpo", "scale_rewards": "group",
                                "dynamic_sampling": True}) == {
-        "epsilon_high": None, "num_iterations": 1, "overlong_filtering": False, "overlong_penalty": False}
+        "epsilon_high": None, "num_iterations": 1, "overlong_filtering": False, "overlong_penalty": False,
+        "learning_rate": None}
 
 
 def test_e4_pair_differs_only_in_epsilon_high():
@@ -52,3 +53,31 @@ def test_wrong_treatment_rejected():
         validate_treatment(cfg("E7", overlong_filtering=True))
     with pytest.raises(ValueError):
         validate_treatment({"experiment": "E9"})
+
+
+def test_multi_update_arms_accept_lower_learning_rate():
+    assert validate_treatment(cfg("E4", num_iterations=2, learning_rate=5e-7))["learning_rate"] == 5e-7
+    for bad in (0, 2e-6, True, "5e-7"):
+        with pytest.raises(ValueError):
+            validate_treatment(cfg("E4", learning_rate=bad))
+    with pytest.raises(ValueError):
+        validate_treatment(cfg("E5", learning_rate=5e-7))
+
+
+@pytest.mark.parametrize("pair", [("E4C-K2", "E4C"), ("E4-K2", "E4")])
+def test_k2_configs_validate(pair):
+    from pathlib import Path
+    import yaml
+    path = Path(__file__).resolve().parents[1] / f"configs/ice_olmo_1b_{pair[0]}.yaml"
+    conf = yaml.safe_load(path.read_text())
+    assert conf["experiment"] == pair[1]
+    t = validate_treatment(conf)
+    assert (t["num_iterations"], t["learning_rate"]) == (2, 5e-7)
+
+
+def test_k2_pair_differs_only_in_epsilon_high():
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[1] / "configs"
+    a, b = (yaml.safe_load((root / f"ice_olmo_1b_{n}-K2.yaml").read_text()) for n in ("E4C", "E4"))
+    assert {k for k in a if a[k] != b[k]} == {"experiment", "epsilon_high"}
