@@ -6,7 +6,8 @@ update per rollout the importance ratio is exactly 1, so clipping can never fire
 """
 
 BASE_KEYS = ("experiment", "loss_type", "scale_rewards", "dynamic_sampling")
-OPTIONAL_KEYS = ("epsilon_high", "num_iterations", "overlong_filtering", "overlong_penalty", "learning_rate")
+OPTIONAL_KEYS = ("epsilon_high", "num_iterations", "overlong_filtering", "overlong_penalty", "learning_rate",
+                 "max_completion_length")
 MULTI_UPDATE = ("E4C", "E4", "E6", "E8")
 
 # arm -> (loss_type, scale_rewards, dynamic_sampling, required optional fields)
@@ -40,7 +41,7 @@ def validate_treatment(overrides: dict) -> dict:
     for key, value in extra.items():
         if overrides.get(key) != value:
             raise ValueError(f"{name} requires {key}={value!r}.")
-    tunable = {"num_iterations", "learning_rate"}
+    tunable = {"num_iterations", "learning_rate", "max_completion_length"}
     if keys - set(BASE_KEYS) - set(extra) - tunable:
         raise ValueError(f"{name} does not accept these fields: {sorted(keys - set(BASE_KEYS) - set(extra) - tunable)}")
     iterations = overrides.get("num_iterations", 1)
@@ -56,10 +57,15 @@ def validate_treatment(overrides: dict) -> dict:
             raise ValueError(f"{name} uses the E0 learning rate; remove learning_rate")
         if isinstance(lr, bool) or not isinstance(lr, (int, float)) or not 0 < lr <= 1e-6:
             raise ValueError("learning_rate must be in (0, 1e-6], the E0 peak")
+    # Sensitivity runs may raise the shared 192-token cap; the token budget stays the same.
+    cap = overrides.get("max_completion_length")
+    if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 192):
+        raise ValueError("max_completion_length must be an integer >= 192")
     return {
         "epsilon_high": overrides.get("epsilon_high"),
         "num_iterations": iterations,
         "overlong_filtering": bool(overrides.get("overlong_filtering", False)),
         "overlong_penalty": bool(overrides.get("overlong_penalty", False)),
         "learning_rate": None if lr is None else float(lr),
+        "max_completion_length": cap,
     }

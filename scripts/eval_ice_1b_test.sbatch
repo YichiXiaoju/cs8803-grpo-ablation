@@ -10,7 +10,7 @@
 set -euo pipefail
 run="${1:?Specify a run name under runs/, or base}"
 root="${2:?Specify the checkout directory}"
-[[ "$run" =~ ^(base|E[0-8]C?(-K2)?(-s[0-9]+)?)$ ]] || exit 2
+[[ "$run" =~ ^(base|E[0-8]C?(-K2|-L512)?(-s[0-9]+)?)$ ]] || exit 2
 scratch="$(readlink -f "$HOME/scratch")"
 study="$scratch/grpo-e0-ablation"
 output="$study/test/$run"
@@ -28,5 +28,7 @@ if [[ "$run" != base ]]; then
   model="$study/runs/$run/model"
 fi
 cd "$root"
-"$python" scripts/eval_ice_grpo.py --label "$run" --config configs/ice_olmo_grpo.yaml \
+eval_config=configs/ice_olmo_grpo.yaml
+[[ "$run" == *-L512* ]] && eval_config=configs/ice_olmo_grpo_L512.yaml
+"$python" scripts/eval_ice_grpo.py --label "$run" --config "$eval_config" \
   --model "$model" --split test --questions 0 --output-dir "$output"

@@ -11,7 +11,7 @@ arm="${1:?Specify E0, E1, E2, E3, E4, E4C, E5, E6, E7 or E8}"
 root="${2:?Specify the unpacked PR #5 directory}"
 mode="${3:-train}"
 seed="${4:-}"  # optional training seed; output goes to runs/<arm>-s<seed>
-case "$arm" in E0|E1|E2|E3|E4|E4C|E4-K2|E4C-K2|E5|E6|E7|E8) ;; *) exit 2 ;; esac
+case "$arm" in E0|E1|E2|E3|E4|E4C|E4-K2|E4C-K2|E6-K2|E8-K2|E0-L512|E7-L512|E5|E6|E7|E8) ;; *) exit 2 ;; esac
 case "$mode" in train|smoke) ;; *) exit 2 ;; esac
 scratch="$(readlink -f "$HOME/scratch")/grpo-e0-ablation"
 export HF_HOME="$scratch/hf"

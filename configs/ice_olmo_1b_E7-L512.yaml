@@ -1,0 +1,6 @@
+# Length-cap sensitivity: E7 with a 512-token cap at the same completion-token budget.
+experiment: E7
+loss_type: dapo
+scale_rewards: group
+dynamic_sampling: false
+max_completion_length: 512

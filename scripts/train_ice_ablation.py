@@ -160,6 +160,8 @@ def main():
         cfg["seed"] = cli.seed
     if treatment["learning_rate"] is not None:
         cfg["learning_rate"] = treatment["learning_rate"]
+    if treatment["max_completion_length"] is not None:
+        cfg["max_completion_length"] = treatment["max_completion_length"]
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("Run inside a BF16-capable ICE GPU allocation.")
     target = 8192 if cli.smoke else BUDGET

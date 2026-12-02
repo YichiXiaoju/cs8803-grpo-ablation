@@ -1,0 +1,10 @@
+# E8 at the E4-K2 update schedule (the K=4, LR=1e-6 E4/E4C diverged).
+experiment: E8
+loss_type: dapo
+scale_rewards: group
+dynamic_sampling: true
+epsilon_high: 0.28
+num_iterations: 2
+learning_rate: 5.0e-7
+overlong_filtering: true
+overlong_penalty: true

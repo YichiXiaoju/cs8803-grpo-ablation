@@ -22,7 +22,7 @@ def test_original_arms_unchanged():
     assert validate_treatment({"experiment": "E5", "loss_type": "grpo", "scale_rewards": "group",
                                "dynamic_sampling": True}) == {
         "epsilon_high": None, "num_iterations": 1, "overlong_filtering": False, "overlong_penalty": False,
-        "learning_rate": None}
+        "learning_rate": None, "max_completion_length": None}
 
 
 def test_e4_pair_differs_only_in_epsilon_high():
@@ -64,7 +64,7 @@ def test_multi_update_arms_accept_lower_learning_rate():
         validate_treatment(cfg("E5", learning_rate=5e-7))
 
 
-@pytest.mark.parametrize("pair", [("E4C-K2", "E4C"), ("E4-K2", "E4")])
+@pytest.mark.parametrize("pair", [("E4C-K2", "E4C"), ("E4-K2", "E4"), ("E6-K2", "E6"), ("E8-K2", "E8")])
 def test_k2_configs_validate(pair):
     from pathlib import Path
     import yaml
@@ -81,3 +81,25 @@ def test_k2_pair_differs_only_in_epsilon_high():
     root = Path(__file__).resolve().parents[1] / "configs"
     a, b = (yaml.safe_load((root / f"ice_olmo_1b_{n}-K2.yaml").read_text()) for n in ("E4C", "E4"))
     assert {k for k in a if a[k] != b[k]} == {"experiment", "epsilon_high"}
+
+
+@pytest.mark.parametrize("arm", ["E0", "E7"])
+def test_l512_configs_change_only_the_cap(arm):
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[1] / "configs"
+    base = yaml.safe_load((root / f"ice_olmo_1b_{arm}.yaml").read_text())
+    long = yaml.safe_load((root / f"ice_olmo_1b_{arm}-L512.yaml").read_text())
+    assert {k: v for k, v in long.items() if k != "max_completion_length"} == base
+    assert validate_treatment(long)["max_completion_length"] == 512
+    with pytest.raises(ValueError):
+        validate_treatment({**base, "max_completion_length": 100})
+
+
+def test_l512_eval_config_changes_only_the_cap():
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[1] / "configs"
+    a = yaml.safe_load((root / "ice_olmo_grpo.yaml").read_text())
+    b = yaml.safe_load((root / "ice_olmo_grpo_L512.yaml").read_text())
+    assert {k for k in a if a[k] != b[k]} == {"max_completion_length"} and b["max_completion_length"] == 512
