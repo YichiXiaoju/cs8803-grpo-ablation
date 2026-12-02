@@ -1,96 +1,150 @@
-# CS 8803 DRL — GRPO / Dr. GRPO / DAPO Ablations
+# CS 8803 DRL — GRPO / Dr. GRPO / DAPO component ablations (Team T26)
 
-**Status: model-selection study complete; OLMo GRPO training pilot submitted on ICE, awaiting GPU validation.**
+We train OLMo 2 1B Base on GSM8K with GRPO and change one design choice at a time, taken from Dr. GRPO and DAPO. Every arm uses the same generated-token budget. The goal is to see what each component does on its own in a small-model, short-answer, small-batch setting. This is **not** a replication of DAPO's 32B / AIME results.
 
-Course team project comparing (1) baseline Group Relative Policy Optimization (GRPO), (2) Dr. GRPO normalization changes, and (3) DAPO components: clip-higher, dynamic sampling, token-level loss and overlong response handling.
+**Status (2026-12-02):** 16 runs are trained and validated. Several runs are still on ICE: E2/E3 seeds 43–44, Clip-Higher reruns at K=2, E6/E8 at K=2, a 512-token-cap sensitivity pair, and held-out test evaluations. Results tables and figures are rebuilt by one command once those runs finish (see [Results](#results)).
 
-## Research questions
+## What is compared
 
-1. What do response-wise vs. token-wise vs. fixed-length loss aggregation change?
-2. How does standardizing group rewards affect difficulty-dependent gradient weighting?
-3. What is the independent and combined effect of clip-higher and dynamic sampling under matched rollout budgets?
+All arms are relative to **E0**, the GRPO core: group reward standardization and a per-response loss mean.
 
-## Proposed experiment
-- **Initial policy:** `allenai/OLMo-2-0425-1B` Base, selected from the fixed-prompt comparison of ICE-compatible checkpoints.
-- **Task:** `openai/gsm8k` (`main`).
-- **Reward:** exact final numeric answer correctness, binary 0/1; no reward model or critic training.
-- **Model selection study:** compare fixed GSM8K train prompts with four responses per prompt before choosing an ICE-compatible training checkpoint.
-- **Main ablation:** `reward_std {on,off}` × `length_aggregation {per_response,fixed}`. Further DAPO-specific clip/sampling ablation if resources permit.
+| Arm | Change from E0 | Source |
+| --- | --- | --- |
+| E1 | Loss divided by a fixed length (192) instead of each response's length | Dr. GRPO |
+| E2 | Rewards centred but not divided by the group standard deviation | Dr. GRPO |
+| E3 | E1 + E2 | Dr. GRPO core |
+| E5 | Dynamic Sampling: groups where all four answers agree are discarded and resampled; their tokens still count | DAPO |
+| E7 | Token-level loss mean over the group | DAPO |
+| E4C / E4 | K updates per rollout with clip bounds [0.8, 1.2] (control) vs. [0.8, 1.28] (Clip-Higher) | DAPO |
+| E6 | E4 + Dynamic Sampling | DAPO |
+| E8 | DAPO-style recipe: E7 + E4 + Dynamic Sampling + overlong filtering + soft overlong penalty | DAPO |
+| `-K2` | Rerun of E4C/E4/E6/E8 with K=2 and peak LR 5e-7, because K=4 at 1e-6 diverged | — |
+| `-L512` | E0 and E7 with a 512-token cap, as a length-cap sensitivity check | — |
 
-The eventual checkpoint will not reproduce DeepSeekMath's math pretraining or SFT. Its ability to follow the answer format and produce mixed-reward groups must be checked before training. Results should be described as **component ablations**, not official-paper replication.
+**Shared setup.** The following are the same for every arm:
+- Model: `allenai/OLMo-2-0425-1B` at a pinned revision.
+- Data: one fixed 80/10/10 split of GSM8K train+test (seed 42, SHA-256 checked); 879 validation and 879 test questions.
+- Reward: binary exact final-answer match (`src/grpo_ablation/rewards.py`).
+- Sampling: 4 completions per prompt, temperature 0.8, top-p 0.95, 192-token cap.
+- Optimization: full-parameter BF16, no KL (β = 0), peak LR 1e-6.
+- Budget: **3,453,024 generated completion tokens per arm**, including rejected Dynamic Sampling groups. The LR schedule follows E0's linear decay mapped onto cumulative tokens.
+- Evaluation: every arm on the same questions with fixed seeds. Validation is used for analysis; the test split is evaluated once per final model.
 
-## Initial model selection on Apple Silicon
+Seeds 43 and 44 change only the training seed.
+
+## Installation
+
+**Unit tests and analysis** (any machine, CPU is enough):
 
 ```bash
-conda env create -f environment.yml
-conda activate grpo-pilot
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,analysis]" torch
 pytest -q
-python scripts/model_selection.py --model gemma
-python scripts/model_selection.py --model smollm
-python scripts/model_selection.py --model olmo
-python scripts/model_selection.py --model qwen
-python scripts/model_selection.py --model qwen_1_5b
-python scripts/summarize_model_selection.py
 ```
 
-The study uses the same 100 GSM8K training questions and four sampled responses per question for all five checkpoints. It reports exact-answer accuracy, mixed-reward group rate, parse rate, truncation and generation time. The fixed protocol and compact results are in [`studies/model_selection/`](studies/model_selection/README.md); raw responses remain in ignored `runs/model_selection/`. Both Qwen sizes use 4-bit MLX copies and are local-only because Qwen is prohibited on ICE. The other three models use bfloat16 on Apple MPS. This is inference only: no model weights are updated.
+To also run the TRL hook tests, install `trl==0.28.0 "transformers==4.57.6"`; otherwise those tests are skipped.
 
-The ICE experiment combines the pinned GSM8K train and test source rows, then makes one deterministic 80/10/10 train/validation/test split (`scripts/gsm8k_split.py`, seed 42). The 100 questions previously used to select a model are included in **train**; model selection never used the validation or test questions. The split manifest, including all source indices and its SHA-256 hash, is written to the run/evaluation directory outside Git. `scripts/eval_ice_grpo.py` evaluates the full 10% validation split by default, with four generated answers each, temperature 0.8, top-p 0.95, top-k 0, and 192 new tokens. Compare base, step-4, and step-100 on that fixed validation split, reporting completion accuracy, first-sample accuracy, pass@4, mixed-reward group rate, parse rate, and truncation rate. Use `--questions 0 --split test` once for the final held-out evaluation. The earlier 128/20 pilot and its evaluation used a different split; its numbers cannot be compared directly with this experiment. Start this split in a new output directory (`scripts/ice_olmo_grpo.sbatch` uses `olmo-grpo-80-10-10`), then pass `--max-steps 100` with that same output to resume its 4-step checkpoint. The 4-step smoke test saves every step; longer runs save every 5 steps and keep the latest two complete checkpoints.
-
-The OLMo 2 7B Base experiment uses the same split and generation settings. Its pinned model and LoRA settings are in [`configs/ice_olmo2_7b_grpo.yaml`](configs/ice_olmo2_7b_grpo.yaml). Run [`scripts/ice_olmo2_7b_pipeline.sh`](scripts/ice_olmo2_7b_pipeline.sh) inside an H100 allocation, or submit [`scripts/ice_olmo2_7b_pipeline.sbatch`](scripts/ice_olmo2_7b_pipeline.sbatch). The pipeline finishes the full 879-question Base validation evaluation before starting 100 GRPO optimizer steps. All weights, evaluation responses, and checkpoints stay in scratch; each evaluation question and training checkpoint can be resumed. Install `peft==0.17.1` in the ICE training environment before running the pipeline.
-
-Model and dataset downloads go to `~/.cache/huggingface` by default, outside this repository. The script rejects `HF_HOME` or `HF_HUB_CACHE` pointing into the repository. Local `runs/`, `models/`, checkpoint, and weight files are Git ignored. Keep any manually downloaded model under `models/` or outside the repository.
-
-For a fresh environment after changing dependencies:
+**Training and evaluation on Georgia Tech ICE** (one H100/H200 per run). Create the pinned environment once:
 
 ```bash
-conda env update -f environment.yml --prune
+sbatch scripts/ice_olmo_1b_ablation_setup.sbatch "$PWD"   # builds ~/scratch/grpo-e0-ablation/env from environment-ice-train.yml
 ```
 
-The [1B normalization and dynamic-sampling study](studies/ice_1b_ablation/README.md) records the matched-budget runs, validation results, and ICE commands.
+`environment-ice-train.yml` pins the exact versions used for every run: Python 3.11, torch 2.15.0, TRL 0.28.0, Transformers 4.57.6, Accelerate 1.15.0, Datasets 5.0.1. The trainer refuses to start under any other TRL version. Model and dataset caches live in scratch, never in the repository.
+
+## Reproducing the runs
+
+All jobs write to `~/scratch/grpo-e0-ablation/`: `runs/<run>/` holds the model, logs and summaries, `validation/<run>/` and `test/<run>/` hold the per-answer evaluation records, and job IDs are recorded in `jobs.tsv`.
+
+```bash
+# One arm, default seed 42 (E0..E8, E4C, E4-K2, E4C-K2, E6-K2, E8-K2, E0-L512, E7-L512).
+# Validation is submitted automatically when the token budget is reached.
+sbatch scripts/ice_olmo_1b_ablation.sbatch E5 "$PWD"
+# The same arm with another training seed (output: runs/E5-s43).
+sbatch scripts/ice_olmo_1b_ablation.sbatch E5 "$PWD" train 43
+# Batch launchers used for the study.
+bash scripts/submit_ice_olmo_1b_ablations.sh        # E1 E2 E3 E5
+bash scripts/submit_ice_dapo_ablations.sh primary   # E8 smoke test, then E7 E4C E4 E6 E8
+bash scripts/submit_ice_dapo_ablations.sh seeds     # E0 E5 E7 with seeds 43 and 44
+# Check that Clip-Higher actually clips for a given K and LR before trusting E4 vs E4C.
+sbatch scripts/ice_clip_higher_probe.sbatch "$PWD" --iterations 2 --learning-rate 5e-7 --steps 128
+# Final held-out test evaluation, once per finished model ("base" = untrained model).
+sbatch scripts/eval_ice_1b_test.sbatch E5-s43 "$PWD"
+```
+
+Each arm takes about 4–7 GPU hours. Jobs resume from the latest checkpoint and continue in a new segment if they hit the wall-clock limit.
+
+## Results
+
+Regenerate every table and figure from the run outputs:
+
+```bash
+bash scripts/collect_ice_1b_results.sh /tmp/ice-1b-results.tgz    # on ICE: evaluation records and summaries, no weights
+mkdir results-raw && tar xzf ice-1b-results.tgz -C results-raw     # locally, after copying the archive
+python scripts/analyze_ice_1b_results.py --collection results-raw --output studies/ice_1b_ablation/results
+```
+
+This writes:
+- `runs.csv`: one row per run and split, with accuracy, pass@4, parse and truncation rates, mean length, answer-repetition rate, optimizer steps, rejected tokens and training hours.
+- `arms.csv`: mean, SD and range over seeds.
+- Figures: `accuracy_*.png`, `truncation_curves.png`, `multi_update_*.png` and `length_cap_sensitivity.png`.
+
+Per-answer records are about 3 MB per run, so they stay on ICE rather than in Git.
+
+Current validation results (per-answer accuracy, 879 questions × 4 samples):
+
+| Arm | Seeds | Accuracy % (mean, range) | Truncated at cap % |
+| --- | --- | --- | --- |
+| E0 GRPO | 42, 43, 44 | 52.1 (49.0–54.0) | 7 / 100 / 100 |
+| E1 fixed denominator | 42 | 50.9 | 100 |
+| E2 no std scaling | 42 | 56.5 | 7 |
+| E3 Dr. GRPO core | 42 | 55.5 | 9 |
+| E5 Dynamic Sampling | 42, 43, 44 | **56.7** (55.2–58.9) | 10 / 100 / 9 |
+| E7 token-level mean | 42, 43, 44 | 51.0 (49.5–52.4) | 100 / 100 / 100 |
+| E4C / E4 (K=4) | 42 | 0.0 / 0.0 (diverged) | — |
+| E6 (K=4) | 42 | 37.4 | 100 |
+| E8 DAPO-style (K=4) | 42 | 40.8 | 16 |
+
+**Findings so far.** These are subject to the pending seeds and K=2 reruns.
+1. Dynamic Sampling beats E0 for every seed: about +4.6 points on average.
+2. Whether a run gets stuck generating up to the 192-token cap and repeating its final answer depends heavily on the seed. It happens to 2 of 3 E0 seeds as well, so the single-seed length effect of E1 should not be read as causal.
+3. Reusing each rollout for K=4 updates at the E0 learning rate, with no KL, makes the policy diverge. The symmetric-clip control diverges too, so the collapse is caused by the reuse schedule, not by Clip-Higher. Dynamic Sampling keeps E6 and E8 out of the zero-gradient state where every answer is wrong.
+
+Details: [`studies/ice_1b_ablation/`](studies/ice_1b_ablation/README.md) and [`studies/ice_1b_ablation/DAPO_ARMS.md`](studies/ice_1b_ablation/DAPO_ARMS.md).
+
+## Known limitations
+
+- These runs use 1B parameters, short GSM8K answers and 4 rollouts per update. DAPO used 32B, AIME-level problems, 16 samples per prompt and about 20k-token responses. Components designed for long reasoning, such as overlong shaping and the token-level mean, are tested outside their intended regime.
+- E1, E2, E3, E4, E4C, E6 and E8 are single-seed until the pending runs finish. Validation accuracy varies by about 5 points across E0 seeds.
+- The seed-42 E0 was trained with `scripts/train_ice_grpo.py`; every other run uses `scripts/train_ice_ablation.py`. The LR schedule and budget are identical.
+- E4C and E7 each resumed once after an abnormal stop. Updates lost after the last checkpoint were still charged to the budget, which is under 1% of the tokens.
+- The verifier scores the last `Final answer:`. If the model writes a second invented problem, a correct first answer can be overwritten. This affects 0.1–0.9% of answers depending on the arm.
 
 ## Repository map
 
 ```text
-src/grpo_ablation/objective.py  # Advantage, clipping and three loss denominators
-src/grpo_ablation/rewards.py    # Strict GSM8K final-number verifier
-src/grpo_ablation/configs.py    # Component presets
-scripts/inspect_gsm8k.py       # Dataset inspection utility
-scripts/model_selection.py     # Resumable five-model comparison
-scripts/summarize_model_selection.py  # Validate and summarize results
-scripts/train_ice_grpo.py      # OLMo GRPO pilot training entry point
-scripts/show_training_progress.py  # Report completed steps for a live run
-scripts/ice_olmo_setup.sbatch  # ICE environment setup and model prefetch
-scripts/ice_olmo_grpo.sbatch   # ICE GPU training job
-studies/model_selection/       # Fixed protocol, question IDs, compact results
-environment.yml                # Conda environment for Apple Silicon evaluation
-environment-ice-train.yml      # Conda environment for ICE training
-tests/                         # Mathematical and gradient-flow unit tests
-docs/EXPERIMENT_PLAN.md         # Controlled design and metrics
-docs/TEAM.md                    # Four-person ownership
+src/grpo_ablation/rewards.py        # strict GSM8K final-answer verifier
+src/grpo_ablation/treatments.py     # arm definitions (single source of truth) and config validation
+src/grpo_ablation/overlong.py       # DAPO soft overlong penalty
+src/grpo_ablation/objective.py      # stand-alone advantage / clipping / loss-aggregation reference with tests
+scripts/train_ice_ablation.py       # matched-token-budget trainer (TRL 0.28.0 GRPOTrainer subclass)
+scripts/eval_ice_grpo.py            # fixed-protocol evaluation (validation or test split)
+scripts/gsm8k_split.py              # deterministic 80/10/10 split with SHA-256 manifest
+scripts/*.sbatch, scripts/submit_*  # ICE job wrappers and launchers
+scripts/collect_ice_1b_results.sh   # pack run outputs on ICE
+scripts/analyze_ice_1b_results.py   # tables and figures
+configs/                            # base config, per-arm treatments, E0 token curve
+studies/model_selection/            # pre-study choosing the 1B checkpoint
+studies/ice_1b_ablation/            # protocol notes and generated results
+docs/EXPERIMENT_PLAN.md, docs/TEAM.md
+tests/                              # verifier, objective, treatment, overlong and trainer-hook tests
 ```
 
-## Important limitations / next milestones
-
-- The model-selection evaluation is inference only. The separate ICE GRPO pilot has not yet produced a verified weight update or evaluation result.
-- `dapo_core` toggles only token mean and asymmetric clipping: it is **not** full DAPO. Dynamic sampling and overlong handling remain to be implemented and evaluated.
-- These objective functions omit optional KL and multi-GPU normalization details; use one consistently controlled training framework for end-to-end comparisons.
-- Numeric reward verifier is intentionally strict; audit parsing failures. If you change model output format, update parser and tests together.
-- Build and validate an end-to-end training pilot before comparing GRPO variants.
+The model-selection pre-study (Apple Silicon, inference only) and the OLMo 2 7B pilot are documented in [`studies/model_selection/`](studies/model_selection/README.md) and [`docs/ice-grpo-pilot.md`](docs/ice-grpo-pilot.md).
 
 ## References
+
 - DeepSeekMath (GRPO): https://arxiv.org/abs/2402.03300
 - Dr. GRPO: https://arxiv.org/abs/2503.20783
 - DAPO: https://arxiv.org/abs/2503.14476
-- TRL GRPOTrainer docs: https://huggingface.co/docs/trl/grpo_trainer
-
-See [experiment plan](docs/EXPERIMENT_PLAN.md) and [team roles](docs/TEAM.md).
-
-To check the latest complete checkpoint while a run is active:
-
-```bash
-python scripts/show_training_progress.py \
-  --output /storage/ice1/1/5/jli3596/grpo/runs/olmo-1b-full-epoch-7034
-```
-
-Add `--watch 30` to poll every 30 seconds until the configured target is reached.
+- TRL GRPOTrainer: https://huggingface.co/docs/trl/grpo_trainer
