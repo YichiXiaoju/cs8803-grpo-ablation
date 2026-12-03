@@ -3,8 +3,9 @@
     python scripts/analyze_ice_1b_results.py --collection <dir> --output studies/ice_1b_ablation/results
 
 Writes runs.csv (one row per run and split), arms.csv (mean and spread over seeds),
+claims.csv / claims.md (each paper's claim next to the matching measurement here)
 and PNG figures. Runs whose files are missing are skipped, so the script can be
-re-run as new results arrive.
+re-run as new results arrive. Run with PYTHONPATH=src.
 """
 
 import argparse
@@ -13,10 +14,15 @@ import json
 import math
 import re
 import statistics as st
+from decimal import Decimal
 from pathlib import Path
 
-RUN = re.compile(r"^(?P<arm>E\dC?)(?P<variant>-K2|-L512)?(?:-s(?P<seed>\d+))?$")
+from grpo_ablation.rewards import extract_first_number
+
+RUN = re.compile(r"^(?P<arm>E\dC?|base)(?P<variant>-K2|-L512)?(?:-s(?P<seed>\d+))?$")
+LOCKED_IN_PCT = 90  # validation truncation above this = answer, then repeat until the cap
 TREATMENT = {
+    "base": "untrained model",
     "E0": "GRPO baseline",
     "E1": "fixed length denominator",
     "E2": "no reward std scaling",
@@ -57,6 +63,11 @@ def eval_metrics(path):
     summary, groups = data["summary"], data["groups"]
     completions = [c for g in groups for c in g["completions"]]
     n = len(completions)
+    right = [c for c in completions if c["reward"] > 0]
+    wrong = [c for c in completions if c["reward"] <= 0]
+    first_correct = sum(extract_first_number(c["response"]) == Decimal(g["truth"])
+                        for g in groups for c in g["completions"])
+    mean_tokens = lambda xs: st.mean(c["generated_tokens"] for c in xs) if xs else None  # noqa: E731
     return {
         "questions": len(groups),
         "accuracy_pct": 100 * summary["completion_accuracy"],
@@ -68,6 +79,11 @@ def eval_metrics(path):
         "repetition_rate_pct": 100 * sum(repeated(c["response"]) for c in completions) / n,
         "multiple_answer_markers_pct": 100 * sum(len(FINAL_ANSWER.findall(c["response"])) > 1
                                                  for c in completions) / n,
+        "first_marker_accuracy_pct": 100 * first_correct / n,
+        "correct_mean_tokens": mean_tokens(right),
+        "wrong_mean_tokens": mean_tokens(wrong),
+        "wrong_truncation_pct": 100 * sum(c["finish_reason"] == "length" for c in wrong) / len(wrong)
+        if wrong else None,
         "max_new_tokens": data["manifest"].get("max_new_tokens"),
     }
 
@@ -103,6 +119,14 @@ def training_metrics(run_dir, info):
         out["final_train_reward"] = st.mean(x["reward"] for x in tail if "reward" in x)
         out["final_train_clipped_ratio"] = st.mean(
             x["completions/clipped_ratio"] for x in tail if "completions/clipped_ratio" in x)
+        head = history[:max(1, len(history) // 10)]
+        for name, part in (("start", head), ("end", tail)):
+            # Share of sampled groups whose four rewards are identical (no GRPO gradient).
+            # Under Dynamic Sampling this averages every attempted group, rejected ones included.
+            zero = [x["frac_reward_zero_std"] for x in part if "frac_reward_zero_std" in x]
+            ent = [x["entropy"] for x in part if "entropy" in x]
+            out[f"zero_std_groups_pct_{name}"] = 100 * st.mean(zero) if zero else None
+            out[f"entropy_{name}"] = st.mean(ent) if ent else None
     return out
 
 
@@ -114,7 +138,8 @@ def load_history(run_dir):
 
 
 def collect(root):
-    names = {p.name.rsplit("-validation.json", 1)[0] for p in (root / "validation").glob("*-validation.json")}
+    names = {p.name.rsplit(f"-{split}.json", 1)[0]
+             for split in ("validation", "test") for p in (root / split).glob(f"*-{split}.json")}
     names |= {p.name for p in (root / "runs").glob("*") if p.is_dir()}
     rows = []
     for name in sorted(names):
@@ -131,8 +156,10 @@ def collect(root):
 
 
 def aggregate(rows):
-    keys = ("accuracy_pct", "pass_at_4_pct", "truncation_rate_pct", "mean_generated_tokens",
-            "repetition_rate_pct", "optimizer_steps", "rejected_token_pct", "train_hours")
+    keys = ("accuracy_pct", "first_marker_accuracy_pct", "pass_at_4_pct", "truncation_rate_pct",
+            "mean_generated_tokens", "correct_mean_tokens", "wrong_mean_tokens", "repetition_rate_pct",
+            "optimizer_steps", "rejected_token_pct", "zero_std_groups_pct_start",
+            "zero_std_groups_pct_end", "entropy_start", "entropy_end", "train_hours")
     groups = {}
     for row in rows:
         groups.setdefault((row["label"], row["split"]), []).append(row)
@@ -147,8 +174,101 @@ def aggregate(rows):
                 agg[f"{key}_mean"] = st.mean(values)
                 agg[f"{key}_sd"] = st.stdev(values) if len(values) > 1 else math.nan
                 agg[f"{key}_min"], agg[f"{key}_max"] = min(values), max(values)
+        agg["locked_in_seeds"] = sum((m.get("truncation_rate_pct") or 0) > LOCKED_IN_PCT for m in members)
         out.append(agg)
     return out
+
+
+def _paired(rows, base, arm, key, split="validation"):
+    """Per-seed values of base and arm on the seeds both have.
+
+    A (start, end) key pair compares one arm with itself early and late in training.
+    """
+    base_key, arm_key = key if isinstance(key, tuple) else (key, key)
+    pick = lambda name, k: {r["seed"]: r.get(k) for r in rows  # noqa: E731
+                            if r["label"] == name and r["split"] == split and r.get(k) is not None}
+    a, b = pick(base, base_key), pick(arm, arm_key)
+    seeds = sorted(set(a) & set(b))
+    return seeds, [a[s] for s in seeds], [b[s] for s in seeds]
+
+
+def _num(v):
+    return f"{v:.2f}" if abs(v) < 10 else f"{v:.1f}"
+
+
+def _signed(v):
+    return ("+" if v >= 0 else "") + _num(v)
+
+
+# (paper, claim, baseline arm, treatment arm, metric, what the metric shows)
+CLAIMS = [
+    ("Dr. GRPO", "Per-response length normalization makes wrong answers grow longer",
+     "E0", "E1", "wrong_mean_tokens", "mean tokens of wrong answers"),
+    ("Dr. GRPO", "Per-response length normalization makes wrong answers grow longer",
+     "E0", "E3", "wrong_mean_tokens", "mean tokens of wrong answers"),
+    ("Dr. GRPO", "Dividing by the group reward std biases training; removing it helps",
+     "E0", "E2", "accuracy_pct", "accuracy (%)"),
+    ("Dr. GRPO", "The unbiased objective (E1 + E2) matches or beats GRPO",
+     "E0", "E3", "accuracy_pct", "accuracy (%)"),
+    ("DAPO", "Many groups have identical rewards and give no gradient",
+     "E0", "E0", ("zero_std_groups_pct_start", "zero_std_groups_pct_end"),
+     "groups with identical rewards (%), first vs last 10% of training"),
+    ("DAPO", "Dynamic Sampling (drop those groups, resample) improves training",
+     "E0", "E5", "accuracy_pct", "accuracy (%)"),
+    ("DAPO", "Policy entropy collapses during GRPO training",
+     "E0", "E0", ("entropy_start", "entropy_end"), "token entropy, first vs last 10% of training"),
+    ("DAPO", "Clip-Higher keeps entropy up",
+     "E4C-K2", "E4-K2", "entropy_end", "token entropy, last 10% of training"),
+    ("DAPO", "Clip-Higher improves accuracy",
+     "E4C-K2", "E4-K2", "accuracy_pct", "accuracy (%)"),
+    ("DAPO", "Token-level loss mean prevents unhealthy length growth",
+     "E0", "E7", "truncation_rate_pct", "answers cut off at the cap (%)"),
+    ("DAPO", "Token-level loss mean improves accuracy",
+     "E0", "E7", "accuracy_pct", "accuracy (%)"),
+    ("DAPO", "The combined recipe beats GRPO",
+     "E0", "E8-K2", "accuracy_pct", "accuracy (%)"),
+    ("Length cap", "Lock-in at the cap is caused by the 192-token limit",
+     "E0", "E0-L512", "truncation_rate_pct", "answers cut off at the cap (%)"),
+    ("Length cap", "Token-level mean behaves differently with room for longer answers",
+     "E7", "E7-L512", "accuracy_pct", "accuracy (%)"),
+]
+
+
+def claims(rows):
+    """One row per claim: baseline and treatment values on shared seeds, and their difference.
+
+    Rows with a (start, end) metric compare one arm early and late in training. No verdict is
+    computed: with three seeds the reader should look at the per-seed numbers.
+    """
+    out = []
+    for paper, claim, base, arm, key, metric in CLAIMS:
+        seeds, b, a = _paired(rows, base, arm, key)
+        if not seeds:
+            continue
+        diffs = [x - y for x, y in zip(a, b)]
+        out.append({
+            "paper": paper, "claim": claim,
+            "comparison": f"{arm}, start → end" if isinstance(key, tuple) else f"{arm} vs {base}",
+            "metric": metric, "seeds": " ".join(map(str, seeds)),
+            "baseline_mean": st.mean(b), "baseline_per_seed": " / ".join(_num(v) for v in b),
+            "treatment_mean": st.mean(a), "treatment_per_seed": " / ".join(_num(v) for v in a),
+            "diff_mean": st.mean(diffs), "diff_per_seed": " / ".join(_signed(d) for d in diffs),
+            "seeds_with_positive_diff": f"{sum(d > 0 for d in diffs)}/{len(diffs)}",
+        })
+    return out
+
+
+def write_claims_md(path, rows):
+    lines = ["| Paper | Claim | Comparison (seeds) | Metric | Baseline / start | Treatment / end | Difference |",
+             "| --- | --- | --- | --- | --- | --- | --- |"]
+    for r in rows:
+        lines.append(f"| {r['paper']} | {r['claim']} | {r['comparison']} ({r['seeds']}) | {r['metric']} | "
+                     f"{_num(r['baseline_mean'])} ({r['baseline_per_seed']}) | "
+                     f"{_num(r['treatment_mean'])} ({r['treatment_per_seed']}) | "
+                     f"{_signed(r['diff_mean'])} ({r['diff_per_seed']}) |")
+    path.write_text("Validation split. Values are means over the seeds both sides have; per-seed values "
+                    "in brackets. Training-curve metrics need a training log, which seed-42 E0 lacks.\n\n"
+                    + "\n".join(lines) + "\n")
 
 
 def write_csv(path, rows):
@@ -168,6 +288,7 @@ SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
 SEED_COLOR = {42: SERIES[0], 43: SERIES[1], 44: SERIES[2]}
 SEED_OFFSET = {42: -0.16, 43: 0.0, 44: 0.16}
 SECTIONS = [
+    ("Untrained", ["base"]),
     ("Baseline", ["E0"]),
     ("Dr. GRPO", ["E1", "E2", "E3"]),
     ("DAPO, one change", ["E5", "E7"]),
@@ -175,7 +296,7 @@ SECTIONS = [
     ("192 → 512-token cap", ["E0-L512", "E7-L512"]),
 ]
 SHORT = {
-    "E0": "GRPO baseline", "E1": "fixed length denominator", "E2": "no std scaling",
+    "base": "OLMo 2 1B, no training", "E0": "GRPO baseline", "E1": "fixed length denominator", "E2": "no std scaling",
     "E3": "Dr. GRPO core (E1+E2)", "E5": "Dynamic Sampling", "E7": "token-level mean",
     "E4C": "K=4 control", "E4": "K=4 + Clip-Higher", "E4C-K2": "K=2 control",
     "E4-K2": "K=2 + Clip-Higher", "E6": "K=4 + Clip-Higher + DS", "E6-K2": "K=2 + Clip-Higher + DS",
@@ -322,6 +443,59 @@ def plot_accuracy(rows, out, split):
     plt.close(fig)
 
 
+def plot_length_by_correctness(rows, out, split="validation"):
+    """Mean length of correct vs wrong answers, one row per arm, one pair of dots per seed."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    _rc()
+    rows = [r for r in rows if r["split"] == split and r.get("wrong_mean_tokens") is not None
+            and r.get("correct_mean_tokens") is not None and r["accuracy_pct"] > 1]
+    if not rows:
+        return
+    present = {r["label"] for r in rows}
+    order = [n for _, names in SECTIONS for n in names if n in present]
+    right_c, wrong_c = SERIES[0], SERIES[1]
+    fig, ax = plt.subplots(figsize=(7.2, 0.42 * len(order) + 1.9))
+    style(ax, grid="x")
+    cap = max(r.get("max_new_tokens") or 192 for r in rows)
+    for yy, name in enumerate(order):
+        members = sorted((r for r in rows if r["label"] == name), key=lambda r: r["seed"])
+        for k, r in enumerate(members):
+            y = yy + (k - (len(members) - 1) / 2) * 0.22
+            a, b = r["correct_mean_tokens"], r["wrong_mean_tokens"]
+            if r["truncation_rate_pct"] > LOCKED_IN_PCT:
+                # Correct and wrong answers both run to the cap; one marker stands for both.
+                ax.scatter([b], [y], s=40, marker="D", color=INK, edgecolors=SURFACE, linewidths=1.6, zorder=4)
+                continue
+            ax.plot([a, b], [y, y], color="#d6d5d0", linewidth=2.2, zorder=2, solid_capstyle="round")
+            ax.scatter([a], [y], s=34, color=right_c, edgecolors=SURFACE, linewidths=1.6, zorder=4)
+            ax.scatter([b], [y], s=34, color=wrong_c, edgecolors=SURFACE, linewidths=1.6, zorder=4)
+        locked = sum(r["truncation_rate_pct"] > LOCKED_IN_PCT for r in members)
+        note = f"{len(members)} seed{'s' if len(members) > 1 else ''}"
+        if locked:
+            note += f", {locked} locked in at cap"
+        ax.text(cap + 14, yy, note, va="center", fontsize=8, color=MUTED)
+    ax.axvline(192, color=FAINT, linewidth=1, linestyle=(0, (3, 3)), zorder=1)
+    ax.text(192, -0.85, "192 cap", ha="center", va="bottom", fontsize=8, color=MUTED)
+    ax.set_yticks(range(len(order)), [f"{n}  {SHORT.get(n, '')}" for n in order], fontsize=8.5, color=INK)
+    ax.set_ylim(len(order) - 0.4, -1.0)
+    ax.set_xlim(0, cap + 85)
+    ax.set_xlabel("mean generated tokens per answer")
+    handles = [Line2D([], [], marker="o", linestyle="", markersize=6, color=right_c, label="correct answers"),
+               Line2D([], [], marker="o", linestyle="", markersize=6, color=wrong_c, label="wrong answers"),
+               Line2D([], [], marker="D", linestyle="", markersize=5.5, color=INK,
+                      label="both at the cap (locked in)")]
+    height = 0.42 * len(order) + 1.9
+    fig.set_figheight(height)
+    header(fig, "Length of correct vs. wrong answers",
+           f"GSM8K {split} · one pair of dots per training seed · diverged K=4 arms omitted")
+    fig.legend(handles=handles, loc="upper left", ncol=3, bbox_to_anchor=(0.004, 1 - 0.62 / height),
+               columnspacing=1.6, handletextpad=0.4)
+    fig.subplots_adjust(left=0.33, right=0.97, top=1 - 1.3 / height, bottom=0.6 / height)
+    fig.savefig(out / f"length_by_correctness_{split}.png", dpi=220)
+    plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--collection", type=Path, required=True)
@@ -334,10 +508,14 @@ def main():
         raise SystemExit("No evaluation records found under " + str(args.collection))
     write_csv(args.output / "runs.csv", rows)
     write_csv(args.output / "arms.csv", aggregate(rows))
+    claim_rows = claims(rows)
+    write_csv(args.output / "claims.csv", claim_rows)
+    write_claims_md(args.output / "claims.md", claim_rows)
     if args.no_figures:
         return
     for split in ("validation", "test"):
         plot_accuracy(rows, args.output, split)
+    plot_length_by_correctness(rows, args.output)
     have = {p.name for p in (args.collection / "runs").glob("*")}
     pick = lambda names: [n for n in names if n in have]  # noqa: E731
     seeds = lambda arm: pick([arm, f"{arm}-s43", f"{arm}-s44"])  # noqa: E731
@@ -349,6 +527,18 @@ def main():
                 "Share of training rollouts cut off at the 192-token cap",
                 "Runs either stay near 10% or lock in at 100% (answer, then repeat until the cap); "
                 "seed-42 E0 kept no training log", scale=100, ylim=(-3, 105))
+    dynamics = [p for p in [("E0: GRPO baseline", seeds("E0")),
+                            ("E5: Dynamic Sampling", seeds("E5")),
+                            ("E2 and E3: no std scaling", pick(["E2", "E2-s43", "E2-s44", "E3"]))] if p[1]]
+    if dynamics:
+        plot_curves(args.collection, args.output, dynamics, "frac_reward_zero_std",
+                    "groups with identical rewards (%)", "zero_gradient_groups.png",
+                    "Groups that give GRPO no gradient",
+                    "All four answers right or all wrong · Dynamic Sampling curves include the groups it rejects",
+                    scale=100, ylim=(-3, 103))
+        plot_curves(args.collection, args.output, dynamics, "entropy", "token entropy",
+                    "entropy_curves.png", "Policy entropy during training (K=1)",
+                    "With one update per rollout the PPO ratio stays at 1, so clipping never acts here")
     multi = [p for p in [("K=4, peak LR 1e-6", pick(["E4C", "E4"])),
                          ("K=2, peak LR 5e-7", pick(["E4C-K2", "E4-K2"])),
                          ("with Dynamic Sampling", pick(["E6", "E8", "E6-K2", "E8-K2"]))] if p[1]]

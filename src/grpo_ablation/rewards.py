@@ -43,6 +43,20 @@ def extract_final_number(response: str):
     return _decimal(max(matches)[1]) if matches else None
 
 
+def extract_first_number(response: str):
+    """Like extract_final_number, but the FIRST marker wins.
+
+    Analysis only: shows how often a later, invented question overwrites a correct
+    first answer. Training and the reported accuracy use extract_final_number.
+    """
+    matches = [
+        (m.start(), m.group(1))
+        for rx in (_FINAL, _BOXED)
+        for m in rx.finditer(response)
+    ]
+    return _decimal(min(matches)[1]) if matches else None
+
+
 def exact_number_reward(response: str, ground_truth):
     pred = extract_final_number(response)
     return float(pred is not None and ground_truth is not None and pred == ground_truth)

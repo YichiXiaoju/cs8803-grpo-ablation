@@ -58,10 +58,13 @@ All jobs write to `~/scratch/grpo-e0-ablation/`: `runs/<run>/` holds the model, 
 
 ```bash
 # One arm, default seed 42 (E0..E8, E4C, E4-K2, E4C-K2, E6-K2, E8-K2, E0-L512, E7-L512).
-# Validation is submitted automatically when the token budget is reached.
+# If the wall-clock limit is hit, the job resubmits itself and resumes from the last checkpoint.
 sbatch scripts/ice_olmo_1b_ablation.sbatch E5 "$PWD"
 # The same arm with another training seed (output: runs/E5-s43).
 sbatch scripts/ice_olmo_1b_ablation.sbatch E5 "$PWD" train 43
+# Validation evaluation is a separate job; submit it once the run's summary says budget_reached
+# (or chain it with --dependency=afterok:<training job id>).
+sbatch scripts/eval_ice_1b_ablation.sbatch E5 "$PWD" 43
 # Batch launchers used for the study.
 bash scripts/submit_ice_olmo_1b_ablations.sh        # E1 E2 E3 E5
 bash scripts/submit_ice_dapo_ablations.sh primary   # E8 smoke test, then E7 E4C E4 E6 E8
@@ -81,13 +84,14 @@ Regenerate every table and figure from the run outputs:
 ```bash
 bash scripts/collect_ice_1b_results.sh /tmp/ice-1b-results.tgz    # on ICE: evaluation records and summaries, no weights
 mkdir results-raw && tar xzf ice-1b-results.tgz -C results-raw     # locally, after copying the archive
-python scripts/analyze_ice_1b_results.py --collection results-raw --output studies/ice_1b_ablation/results
+PYTHONPATH=src python scripts/analyze_ice_1b_results.py --collection results-raw --output studies/ice_1b_ablation/results
 ```
 
 This writes:
-- `runs.csv`: one row per run and split, with accuracy, pass@4, parse and truncation rates, mean length, answer-repetition rate, optimizer steps, rejected tokens and training hours.
-- `arms.csv`: mean, SD and range over seeds.
-- Figures: `accuracy_*.png`, `truncation_curves.png`, `multi_update_*.png` and `length_cap_sensitivity.png`.
+- `runs.csv`: one row per run and split, with accuracy, pass@4, parse and truncation rates, mean length of correct and of wrong answers, answer-repetition rate, accuracy when the first rather than the last `Final answer:` is scored, optimizer steps, rejected tokens, share of groups with identical rewards and token entropy (first and last 10% of training), and training hours.
+- `arms.csv`: mean, SD and range over seeds, plus how many seeds locked in at the length cap.
+- `claims.csv` and `claims.md`: each claim of Dr. GRPO and DAPO next to the matching measurement here, with per-seed differences on the seeds both arms share.
+- Figures: `accuracy_*.png`, `length_by_correctness_validation.png`, `zero_gradient_groups.png`, `entropy_curves.png`, `truncation_curves.png`, `multi_update_*.png` and `length_cap_sensitivity.png`.
 
 Per-answer records are about 3 MB per run, so they stay on ICE rather than in Git.
 
