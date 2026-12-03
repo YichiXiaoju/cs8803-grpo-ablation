@@ -61,6 +61,10 @@ def test_length_split_first_marker_and_claims(tmp_path):
     assert e0_row["correct_mean_tokens"] == 100
     assert e0_row["wrong_mean_tokens"] == (180 + 160 + 192) / 3
     assert round(e0_row["wrong_truncation_pct"], 4) == round(100 / 3, 4)
+    # Only the overwritten response keeps going after its first answer (1 of 3 with a marker).
+    tail = "\nQuestion: invented\nFinal answer: 32"
+    assert round(e0_row["text_after_answer_pct"], 6) == round(100 * len(tail.strip()) / len(overwritten) / 3, 6)
+    assert e0_row["stopped_with_eos_pct"] == 75.0
     assert e0_row["zero_std_groups_pct_start"] == 90.0
     assert e0_row["zero_std_groups_pct_end"] == 50.0
     assert e0_row["entropy_start"] == 0.4 and e0_row["entropy_end"] == 0.1

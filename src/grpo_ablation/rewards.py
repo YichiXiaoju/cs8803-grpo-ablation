@@ -57,6 +57,15 @@ def extract_first_number(response: str):
     return _decimal(min(matches)[1]) if matches else None
 
 
+def text_after_first_answer(response: str):
+    """Text generated after the first final-answer marker, or None without a marker.
+
+    Analysis only: measures how much a response keeps going once it has answered.
+    """
+    matches = [m.end() for rx in (_FINAL, _BOXED) for m in rx.finditer(response)]
+    return response[min(matches):] if matches else None
+
+
 def exact_number_reward(response: str, ground_truth):
     pred = extract_final_number(response)
     return float(pred is not None and ground_truth is not None and pred == ground_truth)

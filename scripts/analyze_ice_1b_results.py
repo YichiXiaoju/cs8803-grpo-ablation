@@ -17,7 +17,7 @@ import statistics as st
 from decimal import Decimal
 from pathlib import Path
 
-from grpo_ablation.rewards import extract_first_number
+from grpo_ablation.rewards import extract_first_number, text_after_first_answer
 
 RUN = re.compile(r"^(?P<arm>E\dC?|base)(?P<variant>-K2|-L512)?(?:-s(?P<seed>\d+))?$")
 LOCKED_IN_PCT = 90  # validation truncation above this = answer, then repeat until the cap
@@ -68,6 +68,14 @@ def eval_metrics(path):
     first_correct = sum(extract_first_number(c["response"]) == Decimal(g["truth"])
                         for g in groups for c in g["completions"])
     mean_tokens = lambda xs: st.mean(c["generated_tokens"] for c in xs) if xs else None  # noqa: E731
+    # Share of each answered response that comes after its first final answer. Token counts are
+    # estimated from that character share, since the records keep text and a total token count.
+    tails = []
+    for c in completions:
+        tail = text_after_first_answer(c["response"])
+        if tail is not None:
+            share = len(tail.strip()) / max(1, len(c["response"]))
+            tails.append((share, share * c["generated_tokens"]))
     return {
         "questions": len(groups),
         "accuracy_pct": 100 * summary["completion_accuracy"],
@@ -80,6 +88,9 @@ def eval_metrics(path):
         "multiple_answer_markers_pct": 100 * sum(len(FINAL_ANSWER.findall(c["response"])) > 1
                                                  for c in completions) / n,
         "first_marker_accuracy_pct": 100 * first_correct / n,
+        "stopped_with_eos_pct": 100 * sum(c["finish_reason"] != "length" for c in completions) / n,
+        "text_after_answer_pct": 100 * st.mean(t[0] for t in tails) if tails else None,
+        "approx_tokens_after_answer": st.mean(t[1] for t in tails) if tails else None,
         "correct_mean_tokens": mean_tokens(right),
         "wrong_mean_tokens": mean_tokens(wrong),
         "wrong_truncation_pct": 100 * sum(c["finish_reason"] == "length" for c in wrong) / len(wrong)
@@ -158,6 +169,7 @@ def collect(root):
 def aggregate(rows):
     keys = ("accuracy_pct", "first_marker_accuracy_pct", "pass_at_4_pct", "truncation_rate_pct",
             "mean_generated_tokens", "correct_mean_tokens", "wrong_mean_tokens", "repetition_rate_pct",
+            "text_after_answer_pct", "approx_tokens_after_answer",
             "optimizer_steps", "rejected_token_pct", "zero_std_groups_pct_start",
             "zero_std_groups_pct_end", "entropy_start", "entropy_end", "train_hours")
     groups = {}
