@@ -200,36 +200,39 @@ def _signed(v):
     return ("+" if v >= 0 else "") + _num(v)
 
 
-# (paper, claim, baseline arm, treatment arm, metric, what the metric shows)
+# Roles: what the paper sets out to show ("main claim") vs. the reason it gives for why a
+# component should work ("mechanism"); "our check" rows test our own setup, not a paper.
+MAIN, KEEP, MECH, OURS = ("main claim", "main claim: accuracy should not drop", "mechanism", "our check")
+# (paper, role, claim, baseline arm, treatment arm, metric, what the metric shows)
 CLAIMS = [
-    ("Dr. GRPO", "Per-response length normalization makes wrong answers grow longer",
+    ("Dr. GRPO", MAIN, "Per-response length normalization makes wrong answers grow longer",
      "E0", "E1", "wrong_mean_tokens", "mean tokens of wrong answers"),
-    ("Dr. GRPO", "Per-response length normalization makes wrong answers grow longer",
+    ("Dr. GRPO", MAIN, "Per-response length normalization makes wrong answers grow longer",
      "E0", "E3", "wrong_mean_tokens", "mean tokens of wrong answers"),
-    ("Dr. GRPO", "Dividing by the group reward std biases training; removing it helps",
+    ("Dr. GRPO", KEEP, "Dividing by the group reward std biases training; removing it is safe",
      "E0", "E2", "accuracy_pct", "accuracy (%)"),
-    ("Dr. GRPO", "The unbiased objective (E1 + E2) matches or beats GRPO",
+    ("Dr. GRPO", KEEP, "The unbiased objective (E1 + E2) keeps GRPO's accuracy",
      "E0", "E3", "accuracy_pct", "accuracy (%)"),
-    ("DAPO", "Many groups have identical rewards and give no gradient",
+    ("DAPO", MECH, "Many groups have identical rewards and give no gradient",
      "E0", "E0", ("zero_std_groups_pct_start", "zero_std_groups_pct_end"),
      "groups with identical rewards (%), first vs last 10% of training"),
-    ("DAPO", "Dynamic Sampling (drop those groups, resample) improves training",
+    ("DAPO", MAIN, "Dynamic Sampling (drop those groups, resample) improves accuracy",
      "E0", "E5", "accuracy_pct", "accuracy (%)"),
-    ("DAPO", "Policy entropy collapses during GRPO training",
+    ("DAPO", MECH, "Policy entropy collapses during GRPO training",
      "E0", "E0", ("entropy_start", "entropy_end"), "token entropy, first vs last 10% of training"),
-    ("DAPO", "Clip-Higher keeps entropy up",
+    ("DAPO", MECH, "Clip-Higher keeps entropy up",
      "E4C-K2", "E4-K2", "entropy_end", "token entropy, last 10% of training"),
-    ("DAPO", "Clip-Higher improves accuracy",
+    ("DAPO", MAIN, "Clip-Higher improves accuracy",
      "E4C-K2", "E4-K2", "accuracy_pct", "accuracy (%)"),
-    ("DAPO", "Token-level loss mean prevents unhealthy length growth",
+    ("DAPO", MECH, "Token-level loss mean prevents unhealthy length growth",
      "E0", "E7", "truncation_rate_pct", "answers cut off at the cap (%)"),
-    ("DAPO", "Token-level loss mean improves accuracy",
+    ("DAPO", MAIN, "Token-level loss mean improves accuracy",
      "E0", "E7", "accuracy_pct", "accuracy (%)"),
-    ("DAPO", "The combined recipe beats GRPO",
+    ("DAPO", MAIN, "The combined recipe beats GRPO",
      "E0", "E8-K2", "accuracy_pct", "accuracy (%)"),
-    ("Length cap", "Lock-in at the cap is caused by the 192-token limit",
+    ("Length cap", OURS, "Lock-in at the cap is caused by the 192-token limit",
      "E0", "E0-L512", "truncation_rate_pct", "answers cut off at the cap (%)"),
-    ("Length cap", "Token-level mean behaves differently with room for longer answers",
+    ("Length cap", OURS, "Token-level mean behaves differently with room for longer answers",
      "E7", "E7-L512", "accuracy_pct", "accuracy (%)"),
 ]
 
@@ -241,13 +244,13 @@ def claims(rows):
     computed: with three seeds the reader should look at the per-seed numbers.
     """
     out = []
-    for paper, claim, base, arm, key, metric in CLAIMS:
+    for paper, role, claim, base, arm, key, metric in CLAIMS:
         seeds, b, a = _paired(rows, base, arm, key)
         if not seeds:
             continue
         diffs = [x - y for x, y in zip(a, b)]
         out.append({
-            "paper": paper, "claim": claim,
+            "paper": paper, "role": role, "claim": claim,
             "comparison": f"{arm}, start → end" if isinstance(key, tuple) else f"{arm} vs {base}",
             "metric": metric, "seeds": " ".join(map(str, seeds)),
             "baseline_mean": st.mean(b), "baseline_per_seed": " / ".join(_num(v) for v in b),
@@ -259,15 +262,20 @@ def claims(rows):
 
 
 def write_claims_md(path, rows):
-    lines = ["| Paper | Claim | Comparison (seeds) | Metric | Baseline / start | Treatment / end | Difference |",
-             "| --- | --- | --- | --- | --- | --- | --- |"]
+    lines = ["| Paper | Role | Claim | Comparison (seeds) | Metric | Baseline / start | Treatment / end "
+             "| Difference |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in rows:
-        lines.append(f"| {r['paper']} | {r['claim']} | {r['comparison']} ({r['seeds']}) | {r['metric']} | "
+        lines.append(f"| {r['paper']} | {r['role']} | {r['claim']} | {r['comparison']} ({r['seeds']}) | "
+                     f"{r['metric']} | "
                      f"{_num(r['baseline_mean'])} ({r['baseline_per_seed']}) | "
                      f"{_num(r['treatment_mean'])} ({r['treatment_per_seed']}) | "
                      f"{_signed(r['diff_mean'])} ({r['diff_per_seed']}) |")
     path.write_text("Validation split. Values are means over the seeds both sides have; per-seed values "
                     "in brackets. Training-curve metrics need a training log, which seed-42 E0 lacks.\n\n"
+                    "Role: *main claim* is what the paper sets out to show (for DAPO, accuracy; for Dr. GRPO, "
+                    "shorter wrong answers with accuracy kept); *mechanism* is the paper's reason why a "
+                    "component should work; *our check* tests our own setup.\n\n"
                     + "\n".join(lines) + "\n")
 
 

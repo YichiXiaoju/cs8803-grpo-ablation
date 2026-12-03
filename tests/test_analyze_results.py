@@ -66,10 +66,12 @@ def test_length_split_first_marker_and_claims(tmp_path):
     assert e0_row["entropy_start"] == 0.4 and e0_row["entropy_end"] == 0.1
 
     by_claim = {(c["claim"], c["comparison"]): c for c in claims(rows)}
-    ds = by_claim[("Dynamic Sampling (drop those groups, resample) improves training", "E5 vs E0")]
+    ds = by_claim[("Dynamic Sampling (drop those groups, resample) improves accuracy", "E5 vs E0")]
     assert ds["seeds"] == "43" and ds["diff_mean"] == 25.0 and ds["seeds_with_positive_diff"] == "1/1"
+    assert ds["role"] == "main claim"
     zero = by_claim[("Many groups have identical rewards and give no gradient", "E0, start → end")]
     assert zero["baseline_mean"] == 90.0 and zero["treatment_mean"] == 50.0
+    assert zero["role"] == "mechanism"
     assert all(c["comparison"] != "E7 vs E0" for c in claims(rows))  # arms without data are skipped
 
     arms = {(a["label"], a["split"]): a for a in aggregate(rows)}
