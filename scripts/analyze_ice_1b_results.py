@@ -214,7 +214,11 @@ def _signed(v):
 
 # Roles: what the paper sets out to show ("main claim") vs. the reason it gives for why a
 # component should work ("mechanism"); "our check" rows test our own setup, not a paper.
-MAIN, KEEP, MECH, OURS = ("main claim", "main claim: accuracy should not drop", "mechanism", "our check")
+MAIN, KEEP, MECH, MINOR, OURS = ("main claim", "main claim: accuracy should not drop", "mechanism",
+                                 "secondary claim", "our check")
+# Roles follow the papers' own wording: DAPO Sec. 4.2 says the token-level loss "brings less
+# performance improvement" but "enhances training stability"; Dr. GRPO's abstract claims better
+# token efficiency "while maintaining reasoning performance".
 # (paper, role, claim, baseline arm, treatment arm, metric, what the metric shows)
 CLAIMS = [
     ("Dr. GRPO", MAIN, "Per-response length normalization makes wrong answers grow longer",
@@ -236,9 +240,9 @@ CLAIMS = [
      "E4C-K2", "E4-K2", "entropy_end", "token entropy, last 10% of training"),
     ("DAPO", MAIN, "Clip-Higher improves accuracy",
      "E4C-K2", "E4-K2", "accuracy_pct", "accuracy (%)"),
-    ("DAPO", MECH, "Token-level loss mean prevents unhealthy length growth",
+    ("DAPO", MAIN, "Token-level loss mean prevents unhealthy length growth",
      "E0", "E7", "truncation_rate_pct", "answers cut off at the cap (%)"),
-    ("DAPO", MAIN, "Token-level loss mean improves accuracy",
+    ("DAPO", MINOR, "Token-level loss mean improves accuracy (paper: +1 on AIME)",
      "E0", "E7", "accuracy_pct", "accuracy (%)"),
     ("DAPO", MAIN, "The combined recipe beats GRPO",
      "E0", "E8-K2", "accuracy_pct", "accuracy (%)"),
