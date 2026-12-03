@@ -31,9 +31,10 @@ class BudgetReached(Exception):
 
 
 class AttemptLedger:
-    def __init__(self, path, target):
+    def __init__(self, path, target, max_group_tokens=4 * 192):
         self.path = path
         self.target = target
+        self.max_group_tokens = max_group_tokens
         self.tokens = 0
         self.rejected_tokens = 0
         self.attempts = 0
@@ -50,7 +51,7 @@ class AttemptLedger:
             self.rejected_tokens += tokens
 
     def record(self, step, tokens, accepted):
-        if not 4 <= tokens <= 768:
+        if not 4 <= tokens <= self.max_group_tokens:
             raise ValueError(f"Invalid token count for a four-answer group: {tokens}")
         self._count(tokens, accepted)
         entry = {"optimizer_step_before": step, "completion_tokens": tokens,
@@ -188,7 +189,8 @@ def main():
 
     trainer_dir = output / "trainer"
     checkpoint = latest_complete_checkpoint(trainer_dir)
-    ledger = AttemptLedger(output / "rollout_tokens.jsonl", target)
+    ledger = AttemptLedger(output / "rollout_tokens.jsonl", target,
+                           cfg["group_size"] * cfg["max_completion_length"])
     if ledger.attempts and not checkpoint:
         raise RuntimeError("Previous attempts exist without a complete checkpoint. Use a new output directory.")
     tokenizer = AutoTokenizer.from_pretrained(cfg["model"], revision=cfg["model_revision"])

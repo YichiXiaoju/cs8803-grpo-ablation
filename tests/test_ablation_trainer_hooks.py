@@ -84,3 +84,15 @@ def test_budget_stops_rejection_loop(tmp_path, monkeypatch):
     with pytest.raises(BudgetReached):
         t._generate_and_score_completions([ROW] * 4)
         t._generate_and_score_completions([ROW] * 4)
+
+
+def test_ledger_group_cap_follows_length_cap(tmp_path):
+    default = AttemptLedger(tmp_path / "a.jsonl", 10**6)
+    with pytest.raises(ValueError):
+        default.record(0, 806, True)
+    long_cap = AttemptLedger(tmp_path / "b.jsonl", 10**6, max_group_tokens=4 * 512)
+    long_cap.record(0, 806, True)
+    long_cap.record(1, 2048, True)
+    assert long_cap.tokens == 2854
+    with pytest.raises(ValueError):
+        long_cap.record(2, 2049, True)
