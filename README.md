@@ -140,7 +140,7 @@ Details: [`studies/ice_1b_ablation/`](studies/ice_1b_ablation/README.md) and [`s
 - The seed-42 E0 was trained with `scripts/train_ice_grpo.py`; every other run uses `scripts/train_ice_ablation.py`. The LR schedule and budget are identical.
 - E4C and E7 each resumed once after an abnormal stop. Updates lost after the last checkpoint were still charged to the budget, which is under 1% of the tokens.
 - The verifier scores the last `Final answer:`. If the model writes a second invented problem, a correct first answer can be overwritten. This changes trained models' accuracy by at most 0.8 points, but the untrained base model scores 8.1% this way and 12.0% when its first answer is scored.
-- The prompt is a one-shot example whose answer is followed by a new `Question:`, and generation stops only at EOS or the cap. This favors continuing after the answer (finding 3). Changing it would require rerunning every arm.
+- The prompt is a one-shot example whose answer is followed by a new `Question:`, and generation stops only at EOS or the cap. This favors continuing after the answer (finding 4). Changing it would require rerunning every arm.
 - The training logs record length for all answers together, so Dr. GRPO's main evidence, the growth of wrong answers' length during training, can only be checked on the final models.
 - TRL's `num_iterations` trains on the same rollout K times, which is more off-policy than DAPO's mini-batches; the `-MB16` arms use DAPO's schedule instead.
 
