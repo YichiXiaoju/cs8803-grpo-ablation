@@ -22,7 +22,7 @@ def test_original_arms_unchanged():
     assert validate_treatment({"experiment": "E5", "loss_type": "grpo", "scale_rewards": "group",
                                "dynamic_sampling": True}) == {
         "epsilon_high": None, "num_iterations": 1, "overlong_filtering": False, "overlong_penalty": False,
-        "learning_rate": None, "max_completion_length": None, "groups_per_rollout": 1}
+        "learning_rate": None, "max_completion_length": None, "groups_per_rollout": 1, "tail_mask": False}
 
 
 def test_e4_pair_differs_only_in_epsilon_high():
@@ -155,3 +155,17 @@ def test_mb16_dynamic_sampling_configs_match_their_k2_versions(arm):
         "groups_per_rollout", "num_iterations", "learning_rate"}
     t = validate_treatment(mb)
     assert t["groups_per_rollout"] == 16 and t["num_iterations"] == 1 and t["learning_rate"] is None
+
+
+@pytest.mark.parametrize("arm,key", [("E0-OP", "overlong_penalty"), ("E0-TM", "tail_mask")])
+def test_lock_in_checks_change_one_thing_on_e0(arm, key):
+    from pathlib import Path
+    import yaml
+    c = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs" / f"ice_olmo_1b_{arm}.yaml").read_text())
+    assert {k for k in c if k not in ("experiment", "loss_type", "scale_rewards", "dynamic_sampling")} == {key}
+    t = validate_treatment(c)
+    assert t[key] is True and t["num_iterations"] == 1 and t["learning_rate"] is None
+    with pytest.raises(ValueError, match="E0 only"):
+        validate_treatment(cfg("E5", **{key: True}))
+    with pytest.raises(ValueError, match="must be true"):
+        validate_treatment(cfg("E0", **{key: False}))

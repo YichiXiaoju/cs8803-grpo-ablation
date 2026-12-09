@@ -12,7 +12,12 @@ can never fire. Two schedules do that:
 
 BASE_KEYS = ("experiment", "loss_type", "scale_rewards", "dynamic_sampling")
 OPTIONAL_KEYS = ("epsilon_high", "num_iterations", "overlong_filtering", "overlong_penalty", "learning_rate",
-                 "max_completion_length", "groups_per_rollout")
+                 "max_completion_length", "groups_per_rollout", "tail_mask")
+# Single-change checks on top of E0 for the lock-in analysis:
+#   overlong_penalty: DAPO's soft overlong penalty alone (E8 combines it with four other changes);
+#   tail_mask: no gradient on completion tokens after the first final answer, except the one token
+#   right after it, where the policy decides to stop or continue. The reward is unchanged.
+E0_CHECKS = {"overlong_penalty", "tail_mask"}
 MULTI_UPDATE = ("E4C", "E4", "E6", "E8")
 MINI_BATCH = MULTI_UPDATE  # every multi-update arm may use the mini-batch schedule
 
@@ -47,7 +52,12 @@ def validate_treatment(overrides: dict) -> dict:
     for key, value in extra.items():
         if overrides.get(key) != value:
             raise ValueError(f"{name} requires {key}={value!r}.")
-    tunable = {"num_iterations", "learning_rate", "max_completion_length", "groups_per_rollout"}
+    tunable = {"num_iterations", "learning_rate", "max_completion_length", "groups_per_rollout"} | E0_CHECKS
+    if name != "E0" and (keys & E0_CHECKS) - set(extra):
+        raise ValueError(f"{sorted((keys & E0_CHECKS) - set(extra))} are single-change checks on E0 only")
+    for key in keys & E0_CHECKS - set(extra):
+        if overrides[key] is not True:
+            raise ValueError(f"{key} must be true when given")
     if keys - set(BASE_KEYS) - set(extra) - tunable:
         raise ValueError(f"{name} does not accept these fields: {sorted(keys - set(BASE_KEYS) - set(extra) - tunable)}")
     iterations = overrides.get("num_iterations", 1)
@@ -83,4 +93,5 @@ def validate_treatment(overrides: dict) -> dict:
         "learning_rate": None if lr is None else float(lr),
         "max_completion_length": cap,
         "groups_per_rollout": groups,
+        "tail_mask": bool(overrides.get("tail_mask", False)),
     }

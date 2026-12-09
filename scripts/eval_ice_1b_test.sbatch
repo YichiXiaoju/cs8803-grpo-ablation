@@ -10,7 +10,7 @@
 set -euo pipefail
 run="${1:?Specify a run name under runs/, or base}"
 root="${2:?Specify the checkout directory}"
-[[ "$run" =~ ^(base|E[0-8]C?(-K2|-L512|-MB16)?(-s[0-9]+)?)$ ]] || exit 2
+[[ "$run" =~ ^(base|E[0-8]C?(-K2|-L512|-MB16|-OP|-TM)?(-s[0-9]+)?)$ ]] || exit 2
 scratch="$(readlink -f "$HOME/scratch")"
 study="$scratch/grpo-e0-ablation"
 output="$study/test/$run"

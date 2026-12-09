@@ -1,0 +1,8 @@
+# E0 with no gradient on the answer tail: completion tokens after the first final answer are
+# left out of the loss, except the one token right after it (stop or continue). Reward,
+# generation and the token budget are unchanged. Exploratory test of the lock-in hypothesis.
+experiment: E0
+loss_type: grpo
+scale_rewards: group
+dynamic_sampling: false
+tail_mask: true

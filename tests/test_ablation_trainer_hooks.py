@@ -156,3 +156,33 @@ def test_merge_pads_prompts_left_and_completions_right():
     assert m["prompt_ids"].tolist() == [[0, 5, 6], [4, 5, 6]]
     assert m["completion_ids"].tolist() == [[1, 2, 3], [1, 0, 0]]
     assert m["old_per_token_logps"].tolist() == [[0.5, 0.5, 0.5], [0.5, 0.0, 0.0]]
+
+
+VOCAB = ["Sol: ", "2+3=5", "\nFinal answer: ", "1", "2", "\n", "Question: x", "<eos>", "\nFinal answer: 9", "!"]
+assert VOCAB[EOS] == "<eos>"
+
+
+def fake_decode(ids, skip_special_tokens=True):
+    return "".join(VOCAB[i] for i in ids if not (skip_special_tokens and i == EOS))
+
+
+def test_answer_tail_start_covers_multi_token_numbers():
+    from train_ice_ablation import answer_tail_start
+    ids = [0, 1, 2, 3, 4, 5, 6, 8, 9]
+    # "Final answer: 1" alone would match at a prefix end; the cut must wait for "2".
+    assert answer_tail_start(ids, fake_decode) == 6          # keep "\n" (index 5), mask from "Question"
+    assert answer_tail_start([0, 1, 2, 3, 4], fake_decode) is None   # nothing after the answer
+    assert answer_tail_start([0, 1, 2, 3, 4, 5], fake_decode) is None  # only the decision token follows
+    assert answer_tail_start([0, 1, 6], fake_decode) is None          # no marker
+
+
+def test_tail_mask_keeps_the_stop_decision_token(tmp_path, monkeypatch):
+    ids = torch.tensor([[0, 1, 2, 3, 4, 5, 6, 8, 9], [0, 1, 2, 3, 4, EOS, EOS, EOS, EOS]])
+    o = {"completion_ids": ids, "completion_mask": (ids != EOS).long(), "advantages": torch.tensor([1.0, -1.0])}
+    t = make(tmp_path, monkeypatch, [o], dynamic=False)
+    t.tail_mask, t.processing_class = True, SimpleNamespace(decode=fake_decode)
+    t._metrics = {"train": __import__("collections").defaultdict(list)}
+    res = t._generate_and_score_completions([ROW] * 4)
+    assert res["completion_mask"][0].tolist() == [1, 1, 1, 1, 1, 1, 0, 0, 0]
+    assert res["completion_mask"][1].tolist() == [1, 1, 1, 1, 1, 0, 0, 0, 0]  # EOS follows: untouched
+    assert round(t._metrics["train"]["answer_tail/masked_frac"][0], 4) == round(3 / 14, 4)

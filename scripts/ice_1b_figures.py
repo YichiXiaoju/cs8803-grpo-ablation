@@ -25,10 +25,11 @@ SECTIONS = [
     ("DAPO, one change", ["E5", "E7"]),
     ("DAPO, reused rollouts", ["E4C", "E4", "E6", "E8", "E4C-K2", "E4-K2", "E6-K2", "E8-K2"]),
     ("DAPO, mini-batches", ["E4C-MB16", "E4-MB16", "E6-MB16", "E8-MB16"]),
+    ("Lock-in checks", ["E0-OP", "E0-TM"]),
     ("512-token cap", ["E0-L512", "E7-L512"]),
 ]
 FAMILY = {"Untrained": FAINT, "Baseline": BASE, "Dr. GRPO": SERIES[0], "DAPO, one change": SERIES[1],
-          "DAPO, reused rollouts": SERIES[2], "DAPO, mini-batches": SERIES[3], "512-token cap": FAINT}
+          "DAPO, reused rollouts": SERIES[2], "DAPO, mini-batches": SERIES[3], "Lock-in checks": SERIES[1], "512-token cap": FAINT}
 NAME = {
     "base": "OLMo 2 1B, untrained", "E0": "E0  GRPO", "E1": "E1  fixed length denominator",
     "E2": "E2  no std scaling", "E3": "E3  Dr. GRPO (E1 + E2)", "E5": "E5  Dynamic Sampling",
@@ -37,6 +38,7 @@ NAME = {
     "E4-K2": "E4  K=2, Clip-Higher", "E6-K2": "E6  K=2, + DS", "E8-K2": "E8  K=2, DAPO-style",
     "E4C-MB16": "E4C  MB16, control", "E4-MB16": "E4  MB16, Clip-Higher", "E6-MB16": "E6  MB16, + DS",
     "E8-MB16": "E8  MB16, DAPO-style", "E0-L512": "E0  512 cap", "E7-L512": "E7  512 cap",
+    "E0-OP": "E0 + overlong penalty", "E0-TM": "E0, no gradient on answer tail",
 }
 CAPTIONS = {}
 
@@ -342,6 +344,15 @@ def make_figures(rows, root, out):
         "Policy entropy of the multi-update arms. Under K=4 reuse at the E0 learning rate entropy rises to "
         "2-3 nats and the policy produces unreadable text; K=2 and the mini-batch schedule stay stable."),
         ylim=(0, None))
+
+    _curves(root, out, "lock_in_checks", [
+        ("Overlong penalty only", [s("E0", seeds("E0"), BASE), s("E0 + overlong penalty", seeds("E0-OP"), SERIES[1])]),
+        ("No gradient on the answer tail", [s("E0", seeds("E0"), BASE),
+                                            s("E0, tail masked", seeds("E0-TM"), SERIES[0])]),
+    ], "completions/clipped_ratio", "Rollouts cut at the cap (%)", (
+        "Single-change checks on E0 for lock-in. (a) DAPO's soft overlong penalty alone. (b) No gradient on "
+        "completion tokens after the first final answer, except the next token (stop or continue); the reward "
+        "is unchanged. Exploratory: three seeds each."), ylim=(0, 102), scale=100, width=DOUBLE * 0.72)
 
     _curves(root, out, "length_cap_sensitivity", [
         ("GRPO", [s("192 cap", seeds("E0"), BASE), s("512 cap", pick("E0-L512"), SERIES[1])]),

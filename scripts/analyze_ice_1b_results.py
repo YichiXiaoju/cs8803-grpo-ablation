@@ -19,7 +19,7 @@ from pathlib import Path
 
 from grpo_ablation.rewards import extract_first_number, text_after_first_answer
 
-RUN = re.compile(r"^(?P<arm>E\dC?|base)(?P<variant>-K2|-L512|-MB16)?(?:-s(?P<seed>\d+))?$")
+RUN = re.compile(r"^(?P<arm>E\dC?|base)(?P<variant>-K2|-L512|-MB16|-OP|-TM)?(?:-s(?P<seed>\d+))?$")
 LOCKED_IN_PCT = 90  # validation truncation above this = answer, then repeat until the cap
 TREATMENT = {
     "base": "untrained model",
@@ -275,6 +275,14 @@ CLAIMS = [
      "E0", "E8-K2", "accuracy_pct", "accuracy (%)"),
     ("DAPO", MAIN, "The combined recipe beats GRPO (DAPO's mini-batch schedule)",
      "E0", "E8-MB16", "accuracy_pct", "accuracy (%)"),
+    ("Lock-in", OURS, "DAPO's soft overlong penalty alone prevents lock-in",
+     "E0", "E0-OP", "truncation_rate_pct", "answers cut off at the cap (%)"),
+    ("Lock-in", OURS, "DAPO's soft overlong penalty alone keeps accuracy",
+     "E0", "E0-OP", "accuracy_pct", "accuracy (%)"),
+    ("Lock-in", OURS, "Lock-in needs gradient on the answer tail (exploratory)",
+     "E0", "E0-TM", "truncation_rate_pct", "answers cut off at the cap (%)"),
+    ("Lock-in", OURS, "No gradient on the answer tail keeps accuracy (exploratory)",
+     "E0", "E0-TM", "accuracy_pct", "accuracy (%)"),
     ("Length cap", OURS, "Lock-in at the cap is caused by the 192-token limit",
      "E0", "E0-L512", "truncation_rate_pct", "answers cut off at the cap (%)"),
     ("Length cap", OURS, "Token-level mean behaves differently with room for longer answers",

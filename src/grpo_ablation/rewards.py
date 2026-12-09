@@ -57,10 +57,16 @@ def extract_first_number(response: str):
     return _decimal(min(matches)[1]) if matches else None
 
 
+def first_answer_end(response: str):
+    """Character offset just past the first final-answer marker's number, or None."""
+    matches = [m.end(1) if rx is _FINAL else m.end() for rx in (_FINAL, _BOXED) for m in rx.finditer(response)]
+    return min(matches) if matches else None
+
+
 def text_after_first_answer(response: str):
     """Text generated after the first final-answer marker, or None without a marker.
 
-    Analysis only: measures how much a response keeps going once it has answered.
+    Measures how much a response keeps going once it has answered.
     """
     matches = [m.end() for rx in (_FINAL, _BOXED) for m in rx.finditer(response)]
     return response[min(matches):] if matches else None

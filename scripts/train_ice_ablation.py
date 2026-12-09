@@ -17,6 +17,7 @@ from transformers import AutoTokenizer, TrainerCallback
 from trl import GRPOConfig, GRPOTrainer
 
 from grpo_ablation.overlong import DEFAULT_CACHE, OverlongShapedReward, completion_token_counts
+from grpo_ablation.rewards import first_answer_end
 from grpo_ablation.treatments import validate_treatment
 from train_ice_grpo import build_splits, latest_complete_checkpoint, reward_func
 from gsm8k_split import load_split, write_manifest
@@ -73,11 +74,15 @@ class StopOnBudget(TrainerCallback):
 
 
 class AblationTrainer(GRPOTrainer):
-    def __init__(self, *args, ledger, dynamic_sampling, e0_tokens, shaped=None, groups_per_rollout=1, **kwargs):
+    def __init__(self, *args, ledger, dynamic_sampling, e0_tokens, shaped=None, groups_per_rollout=1,
+                 tail_mask=False, **kwargs):
         super().__init__(*args, **kwargs)
         if self.accelerator.num_processes != 1 or self.args.generation_batch_size != 4 * groups_per_rollout:
             raise ValueError("The rollout protocol requires one process and four completions per sampled prompt.")
         self.groups_per_rollout = groups_per_rollout
+        if tail_mask and (groups_per_rollout > 1 or dynamic_sampling):
+            raise ValueError("The answer-tail mask is a single-change check on E0.")
+        self.tail_mask = tail_mask
         self.ledger = ledger
         self.dynamic_sampling = dynamic_sampling
         self.e0_tokens = e0_tokens
@@ -124,11 +129,29 @@ class AblationTrainer(GRPOTrainer):
             accepted = not self.dynamic_sampling or informative
             self.ledger.record(step, tokens, accepted)
             if accepted:
+                if getattr(self, "tail_mask", False):
+                    self._mask_answer_tail(result)
                 return result
             if self.ledger.tokens >= self.ledger.target:
                 raise BudgetReached
             inputs = [self.train_dataset[rng.randrange(len(self.train_dataset))]] * 4
 
+
+    def _mask_answer_tail(self, result):
+        """Drop the loss on tokens after the first final answer, keeping the next token.
+
+        That next token is where the policy stops (EOS) or continues, so stopping can still be
+        learned. Generation, reward and the token budget are unchanged.
+        """
+        mask = result["completion_mask"]
+        kept_before = int(mask.sum().item())
+        for row, ids in enumerate(result["completion_ids"].tolist()):
+            cut = answer_tail_start(ids, self.processing_class.decode)
+            if cut is not None:
+                mask[row, cut:] = 0
+        metrics = getattr(self, "_metrics", None)
+        if metrics is not None:
+            metrics["train"]["answer_tail/masked_frac"].append(1 - int(mask.sum().item()) / max(1, kept_before))
 
     def _mini_batch_rollout(self, inputs, step):
         """DAPO-style rollout: M groups sampled together and spent over M optimizer steps.
@@ -169,6 +192,27 @@ class AblationTrainer(GRPOTrainer):
         total = completion_token_counts(merged["completion_ids"], self.eos_token_id).sum()
         merged["num_items_in_batch"] = total.float() / m
         return merged
+
+
+def answer_tail_start(ids, decode):
+    """First completion position to mask: two past the last token of the first final answer.
+
+    The answer is located in the fully decoded text (the marker pattern needs the end of its
+    line, so prefixes can match a truncated number), then mapped to the shortest token prefix
+    that covers it. Returns None without a marker or when nothing follows the kept token.
+    """
+    end = first_answer_end(decode(ids, skip_special_tokens=True))
+    if end is None:
+        return None
+    lo, hi = 1, len(ids)
+    while lo < hi:  # shortest prefix whose decoded text reaches the answer's end
+        mid = (lo + hi) // 2
+        if len(decode(ids[:mid], skip_special_tokens=True)) >= end:
+            hi = mid
+        else:
+            lo = mid + 1
+    cut = lo + 1  # keep the token after the answer: the stop-or-continue decision
+    return cut if cut < len(ids) else None
 
 
 def _take_rows(result, rows):
@@ -301,6 +345,7 @@ def main():
         train_dataset=train, eval_dataset=evaluation, processing_class=tokenizer,
         callbacks=[StopOnBudget(ledger, deadline)], ledger=ledger,
         dynamic_sampling=dynamic, e0_tokens=counts, groups_per_rollout=treatment["groups_per_rollout"],
+        tail_mask=treatment["tail_mask"],
     )
     try:
         trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
