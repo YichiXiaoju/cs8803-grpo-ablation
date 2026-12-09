@@ -90,3 +90,29 @@ def test_running_evaluation_is_skipped(tmp_path):
     data["manifest"]["indices"].append(["validation", 1])  # one question still missing
     (tmp_path / "validation" / "E5-validation.json").write_text(json.dumps(data))
     assert collect(tmp_path) == []
+
+
+def test_clip_activity_and_ladder(tmp_path):
+    from analyze_ice_1b_results import binned, ladders
+    g = lambda acc: [group("8", [completion("Final answer: 8", 1.0, 100)] * acc  # noqa: E731
+                           + [completion("Final answer: 5", 0.0, 100)] * (4 - acc))]
+    for name, acc in (("E4C-MB16", 2), ("E4-MB16", 3), ("E4C-MB16-s43", 1), ("E4-MB16-s43", 3)):
+        write_eval(tmp_path, name, "validation", g(acc))
+    run = tmp_path / "runs" / "E4-MB16"
+    run.mkdir(parents=True)
+    (run / "summary.json").write_text(json.dumps({"status": "budget_reached"}))
+    history = [{"loss": 0.0, "clip_ratio/region_mean": r, "clip_ratio/high_mean": r / 2,
+                "clip_ratio/low_mean": r / 2, "num_tokens": n, "reward": 0.1 * i}
+               for i, (r, n) in enumerate([(0.0, 10), (0.02, 20), (0.04, 30), (0.0, 40)])]
+    (run / "trainer_state-final.json").write_text(json.dumps({"log_history": history}))
+    rows = collect(tmp_path)
+    e4 = next(r for r in rows if r["run"] == "E4-MB16")
+    assert round(e4["clipped_tokens_region_pct"], 6) == 1.5 and e4["steps_with_clipping_pct"] == 50.0
+    mb = [r for r in ladders(rows) if r["schedule"].startswith("16")]
+    assert [r["arm"] for r in mb] == ["E4C-MB16", "E4-MB16", "E6-MB16", "E8-MB16"]
+    assert mb[0]["validation_mean"] == 37.5 and "validation_step_change" not in mb[0]
+    assert mb[1]["validation_step_change"] == 37.5  # (+25 on seed 42, +50 on seed 43) / 2
+    assert "validation_mean" not in mb[2]  # unfinished rungs stay empty
+    xs, ys = binned(history, "reward", bins=4, x_key="num_tokens")
+    # Token shares are 0.25, 0.5, 0.75 and 1.0: the first bin is empty, the last holds two logs.
+    assert xs == [37.5, 62.5, 87.5] and [round(y, 6) for y in ys] == [0.0, 0.1, 0.25]

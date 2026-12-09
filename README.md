@@ -2,7 +2,7 @@
 
 We train OLMo 2 1B Base on GSM8K with GRPO and change one design choice at a time, taken from Dr. GRPO and DAPO. Every arm uses the same generated-token budget. The goal is to see what each component does on its own in a small-model, short-answer, small-batch setting. This is **not** a replication of DAPO's 32B / AIME results.
 
-**Status (2026-12-02):** 16 runs are trained and validated. Several runs are still on ICE: E2/E3 seeds 43–44, Clip-Higher reruns at K=2, E6/E8 at K=2, a 512-token-cap sensitivity pair, and held-out test evaluations. Results tables and figures are rebuilt by one command once those runs finish (see [Results](#results)).
+**Status (2026-12-03):** 24 runs are trained and evaluated on the validation and test splits, including three seeds of E0, E2, E3, E5 and E7 and the K=2 reruns of the multi-update arms. Still running on ICE: the 512-token-cap pair and the mini-batch (`-MB16`) arms, three seeds each. Results tables and figures are rebuilt by one command (see [Results](#results)).
 
 ## What is compared
 
@@ -19,6 +19,7 @@ All arms are relative to **E0**, the GRPO core: group reward standardization and
 | E6 | E4 + Dynamic Sampling | DAPO |
 | E8 | DAPO-style recipe: E7 + E4 + Dynamic Sampling + overlong filtering + soft overlong penalty | DAPO |
 | `-K2` | Rerun of E4C/E4/E6/E8 with K=2 and peak LR 5e-7, because K=4 at 1e-6 diverged | — |
+| `-MB16` | E4C/E4/E6/E8 with DAPO's update schedule: 16 prompts sampled at once and spent over 16 optimizer steps, each completion used once (TRL `steps_per_generation`), peak LR 1e-6 | DAPO |
 | `-L512` | E0 and E7 with a 512-token cap, as a length-cap sensitivity check | — |
 
 **Shared setup.** The following are the same for every arm:
@@ -62,6 +63,8 @@ All jobs write to `~/scratch/grpo-e0-ablation/`: `runs/<run>/` holds the model, 
 sbatch scripts/ice_olmo_1b_ablation.sbatch E5 "$PWD"
 # The same arm with another training seed (output: runs/E5-s43).
 sbatch scripts/ice_olmo_1b_ablation.sbatch E5 "$PWD" train 43
+# Multi-update arms with DAPO's mini-batch schedule (also E4C-MB16, E6-MB16, E8-MB16).
+sbatch scripts/ice_olmo_1b_ablation.sbatch E4-MB16 "$PWD" train 43
 # Validation evaluation is a separate job; submit it once the run's summary says budget_reached
 # (or chain it with --dependency=afterok:<training job id>).
 sbatch scripts/eval_ice_1b_ablation.sbatch E5 "$PWD" 43
@@ -88,41 +91,50 @@ PYTHONPATH=src python scripts/analyze_ice_1b_results.py --collection results-raw
 ```
 
 This writes:
-- `runs.csv`: one row per run and split, with accuracy, pass@4, parse and truncation rates, mean length of correct and of wrong answers, answer-repetition rate, accuracy when the first rather than the last `Final answer:` is scored, optimizer steps, rejected tokens, share of groups with identical rewards and token entropy (first and last 10% of training), and training hours.
+- `runs.csv`: one row per run and split, with accuracy, pass@4, parse and truncation rates, mean length of correct and of wrong answers, answer-repetition rate, accuracy when the first rather than the last `Final answer:` is scored, how often answers stop with EOS and how much text follows the first answer, optimizer steps, rejected tokens, share of groups with identical rewards and token entropy (first and last 10% of training), share of tokens outside the clip range, and training hours.
 - `arms.csv`: mean, SD and range over seeds, plus how many seeds locked in at the length cap.
-- `claims.csv` and `claims.md`: each claim of Dr. GRPO and DAPO next to the matching measurement here, with per-seed differences on the seeds both arms share.
-- Figures: `accuracy_*.png`, `length_by_correctness_validation.png`, `zero_gradient_groups.png`, `entropy_curves.png`, `truncation_curves.png`, `multi_update_*.png` and `length_cap_sensitivity.png`.
+- `claims.csv` and `claims.md`: each claim of Dr. GRPO and DAPO next to the matching measurement here, with per-seed differences on the seeds both arms share. Each row is marked as the paper's main claim, its mechanism, or our own check.
+- `ladders.csv` and `ladders.md`: DAPO-style cumulative ablation (control, + Clip-Higher, + Dynamic Sampling, + the rest of E8) for both update schedules.
+- Figures: `accuracy_*.png`, `length_by_correctness_validation.png`, `length_curves.png`, `zero_gradient_groups.png`, `reward_vs_budget.png`, `entropy_curves.png`, `truncation_curves.png`, `multi_update_*.png` and `length_cap_sensitivity.png`.
 
 Per-answer records are about 3 MB per run, so they stay on ICE rather than in Git.
 
-Current validation results (per-answer accuracy, 879 questions × 4 samples):
+Current results (per-answer accuracy %, 879 questions × 4 samples; mean over seeds, range in brackets). "Locked in" counts seeds whose answers run to the 192-token cap (validation truncation above 90%).
 
-| Arm | Seeds | Accuracy % (mean, range) | Truncated at cap % |
-| --- | --- | --- | --- |
-| E0 GRPO | 42, 43, 44 | 52.1 (49.0–54.0) | 7 / 100 / 100 |
-| E1 fixed denominator | 42 | 50.9 | 100 |
-| E2 no std scaling | 42 | 56.5 | 7 |
-| E3 Dr. GRPO core | 42 | 55.5 | 9 |
-| E5 Dynamic Sampling | 42, 43, 44 | **56.7** (55.2–58.9) | 10 / 100 / 9 |
-| E7 token-level mean | 42, 43, 44 | 51.0 (49.5–52.4) | 100 / 100 / 100 |
-| E4C / E4 (K=4) | 42 | 0.0 / 0.0 (diverged) | — |
-| E6 (K=4) | 42 | 37.4 | 100 |
-| E8 DAPO-style (K=4) | 42 | 40.8 | 16 |
+| Arm | Seeds | Validation | Test | Locked in |
+| --- | --- | --- | --- | --- |
+| Base model, untrained | — | — | 8.1 | — |
+| E0 GRPO | 42, 43, 44 | 52.1 (49.0–54.0) | 50.7 (47.0–54.5), seeds 43–44 | 2 of 3 |
+| E1 fixed denominator | 42 | 50.9 | 51.1 | 1 of 1 |
+| E2 no std scaling | 42, 43, 44 | 55.4 (54.5–56.5) | 54.9 (53.2–56.9) | 2 of 3 |
+| E3 Dr. GRPO core | 42, 43, 44 | 50.4 (45.6–55.5) | 50.2 (44.8–55.0) | 0 of 3 |
+| E5 Dynamic Sampling | 42, 43, 44 | **56.7** (55.2–58.9) | **56.4** (54.8–58.0) | 1 of 3 |
+| E7 token-level mean | 42, 43, 44 | 51.0 (49.5–52.4) | 51.3 (49.8–54.1) | 3 of 3 |
+| E4C / E4 (K=4) | 42 | 0.0 / 0.0 (diverged) | 0.0 / 0.0 | — |
+| E6 / E8 (K=4) | 42 | 37.4 / 40.8 | 34.7 / 39.4 | 1 / 0 |
+| E4C-K2 / E4-K2 | 42 | 53.7 / 55.2 | 55.0 / 57.6 | 0 / 0 |
+| E6-K2 / E8-K2 | 42 | 56.6 / 55.5 | 57.2 / 56.7 | 0 / 0 |
 
-**Findings so far.** These are subject to the pending seeds and K=2 reruns.
-1. Dynamic Sampling beats E0 for every seed: about +4.6 points on average.
-2. Whether a run gets stuck generating up to the 192-token cap and repeating its final answer depends heavily on the seed. It happens to 2 of 3 E0 seeds as well, so the single-seed length effect of E1 should not be read as causal.
-3. Reusing each rollout for K=4 updates at the E0 learning rate, with no KL, makes the policy diverge. The symmetric-clip control diverges too, so the collapse is caused by the reuse schedule, not by Clip-Higher. Dynamic Sampling keeps E6 and E8 out of the zero-gradient state where every answer is wrong.
+The test split of the seed-42 E0 is missing because its model is kept outside this study's directory.
+
+**Findings so far.** The 512-cap and mini-batch runs may still change points 3 and 4.
+1. **Dynamic Sampling** beats E0 on every seed (+4.6 on validation, +2.8 to +6.1 per seed) and reaches E0's final training reward after about a tenth of the generation budget (`reward_vs_budget.png`). In E0, 50–60% of groups give no gradient late in training, and one seed spent half its budget with almost every group all wrong.
+2. **Not dividing by the reward std** (E2) is better than E0 on every seed (+3.3). The full Dr. GRPO objective (E3) is not (−1.7, range 45.6–55.5). With one seed, E3 looked better than E0: three seeds reverse that.
+3. **Lock-in at the length cap.** Locked-in runs never stop with EOS and spend 35–61% of each answer after the first final answer, repeating it or inventing a new question. Because a correct answer's tail is reinforced with it, the state persists once entered. It depends on the seed, happens to every token-level-mean seed (E7) and the fixed-denominator run (E1), and never with DAPO's overlong penalty (E8, E8-K2). The one-shot prompt, whose example answer is followed by `Question:`, invites the continuation.
+4. **Update schedule decides whether Clip-Higher can act.** Training on the same rollout K=4 times at the E0 learning rate diverges, for the symmetric-clip control too. At K=2 and half the learning rate the runs are healthy, but only about 0.1–0.2% of tokens reach a clip bound, so Clip-Higher has little to change (+1.5 on validation, one seed). With DAPO's mini-batch schedule (`-MB16`) about 1.4% of tokens reach a bound early in training.
 
 Details: [`studies/ice_1b_ablation/`](studies/ice_1b_ablation/README.md) and [`studies/ice_1b_ablation/DAPO_ARMS.md`](studies/ice_1b_ablation/DAPO_ARMS.md).
 
 ## Known limitations
 
 - These runs use 1B parameters, short GSM8K answers and 4 rollouts per update. DAPO used 32B, AIME-level problems, 16 samples per prompt and about 20k-token responses. Components designed for long reasoning, such as overlong shaping and the token-level mean, are tested outside their intended regime.
-- E1, E2, E3, E4, E4C, E6 and E8 are single-seed until the pending runs finish. Validation accuracy varies by about 5 points across E0 seeds.
+- E1 and the K=4 and K=2 multi-update arms have one seed. Validation accuracy varies by about 5 points across E0 seeds, more than most single-seed differences.
 - The seed-42 E0 was trained with `scripts/train_ice_grpo.py`; every other run uses `scripts/train_ice_ablation.py`. The LR schedule and budget are identical.
 - E4C and E7 each resumed once after an abnormal stop. Updates lost after the last checkpoint were still charged to the budget, which is under 1% of the tokens.
-- The verifier scores the last `Final answer:`. If the model writes a second invented problem, a correct first answer can be overwritten. This affects 0.1–0.9% of answers depending on the arm.
+- The verifier scores the last `Final answer:`. If the model writes a second invented problem, a correct first answer can be overwritten. This changes trained models' accuracy by at most 0.8 points, but the untrained base model scores 8.1% this way and 12.0% when its first answer is scored.
+- The prompt is a one-shot example whose answer is followed by a new `Question:`, and generation stops only at EOS or the cap. This favors continuing after the answer (finding 3). Changing it would require rerunning every arm.
+- The training logs record length for all answers together, so Dr. GRPO's main evidence, the growth of wrong answers' length during training, can only be checked on the final models.
+- TRL's `num_iterations` trains on the same rollout K times, which is more off-policy than DAPO's mini-batches; the `-MB16` arms use DAPO's schedule instead.
 
 ## Repository map
 

@@ -127,9 +127,18 @@ def training_metrics(run_dir, info):
     if history:
         out["train_hours"] = sum(x.get("step_time", 0) for x in history) / 3600
         tail = history[-max(1, len(history) // 10):]
-        out["final_train_reward"] = st.mean(x["reward"] for x in tail if "reward" in x)
-        out["final_train_clipped_ratio"] = st.mean(
-            x["completions/clipped_ratio"] for x in tail if "completions/clipped_ratio" in x)
+        # Generation metrics appear only on steps that sampled (every 16th step under MB16).
+        mean_of = lambda key: st.mean(v) if (v := [x[key] for x in tail if key in x]) else None  # noqa: E731
+        out["final_train_reward"] = mean_of("reward")
+        out["final_train_clipped_ratio"] = mean_of("completions/clipped_ratio")
+        # Tokens whose importance ratio left the clip range. Clip-Higher can only change a run
+        # if this is nonzero: with one update per rollout the ratio is exactly 1.
+        for name, key in (("region", "clip_ratio/region_mean"), ("high", "clip_ratio/high_mean"),
+                          ("low", "clip_ratio/low_mean")):
+            vals = [x[key] for x in history if key in x]
+            out[f"clipped_tokens_{name}_pct"] = 100 * st.mean(vals) if vals else None
+        vals = [x["clip_ratio/region_mean"] for x in history if "clip_ratio/region_mean" in x]
+        out["steps_with_clipping_pct"] = 100 * sum(v > 0 for v in vals) / len(vals) if vals else None
         head = history[:max(1, len(history) // 10)]
         for name, part in (("start", head), ("end", tail)):
             # Share of sampled groups whose four rewards are identical (no GRPO gradient).
@@ -180,7 +189,8 @@ def aggregate(rows):
             "mean_generated_tokens", "correct_mean_tokens", "wrong_mean_tokens", "repetition_rate_pct",
             "text_after_answer_pct", "approx_tokens_after_answer",
             "optimizer_steps", "rejected_token_pct", "zero_std_groups_pct_start",
-            "zero_std_groups_pct_end", "entropy_start", "entropy_end", "train_hours")
+            "zero_std_groups_pct_end", "entropy_start", "entropy_end", "clipped_tokens_region_pct",
+            "clipped_tokens_high_pct", "steps_with_clipping_pct", "train_hours")
     groups = {}
     for row in rows:
         groups.setdefault((row["label"], row["split"]), []).append(row)
@@ -245,10 +255,14 @@ CLAIMS = [
      "E0", "E5", "accuracy_pct", "accuracy (%)"),
     ("DAPO", MECH, "Policy entropy collapses during GRPO training",
      "E0", "E0", ("entropy_start", "entropy_end"), "token entropy, first vs last 10% of training"),
+    ("DAPO", MECH, "Clip-Higher needs ratios that reach the clip bounds (reuse, K=2)",
+     "E4C-K2", "E4-K2", "clipped_tokens_region_pct", "tokens outside the clip range (%)"),
     ("DAPO", MECH, "Clip-Higher keeps entropy up",
      "E4C-K2", "E4-K2", "entropy_end", "token entropy, last 10% of training"),
     ("DAPO", MAIN, "Clip-Higher improves accuracy",
      "E4C-K2", "E4-K2", "accuracy_pct", "accuracy (%)"),
+    ("DAPO", MECH, "Clip-Higher needs ratios that reach the clip bounds (DAPO's mini-batch schedule)",
+     "E4C-MB16", "E4-MB16", "clipped_tokens_region_pct", "tokens outside the clip range (%)"),
     ("DAPO", MECH, "Clip-Higher keeps entropy up (DAPO's mini-batch schedule)",
      "E4C-MB16", "E4-MB16", "entropy_end", "token entropy, last 10% of training"),
     ("DAPO", MAIN, "Clip-Higher improves accuracy (DAPO's mini-batch schedule)",
@@ -290,6 +304,58 @@ def claims(rows):
             "seeds_with_positive_diff": f"{sum(d > 0 for d in diffs)}/{len(diffs)}",
         })
     return out
+
+
+# DAPO adds its components one after another (its Table 1). These ladders do the same with our
+# multi-update arms, once per update schedule. Each rung adds the components named to the one above.
+LADDERS = {
+    "reuse, K=2, peak LR 5e-7": [
+        ("E4C-K2", "GRPO with two updates per rollout (control)"), ("E4-K2", "+ Clip-Higher"),
+        ("E6-K2", "+ Dynamic Sampling"), ("E8-K2", "+ token-level mean, overlong filtering and penalty")],
+    "16 mini-batches, peak LR 1e-6": [
+        ("E4C-MB16", "GRPO with 16 mini-batches per rollout (control)"), ("E4-MB16", "+ Clip-Higher"),
+        ("E6-MB16", "+ Dynamic Sampling"), ("E8-MB16", "+ token-level mean, overlong filtering and penalty")],
+}
+
+
+def ladders(rows):
+    out = []
+    for schedule, rungs in LADDERS.items():
+        previous = {}
+        for arm, adds in rungs:
+            row = {"schedule": schedule, "arm": arm, "adds": adds}
+            for split in ("validation", "test"):
+                accs = {r["seed"]: r["accuracy_pct"] for r in rows if r["label"] == arm and r["split"] == split}
+                if not accs:
+                    continue
+                row[f"{split}_mean"] = st.mean(accs.values())
+                row[f"{split}_seeds"] = " ".join(map(str, sorted(accs)))
+                before = previous.get(split, {})
+                shared = sorted(set(accs) & set(before))
+                if shared:  # change from the rung above, on the seeds both have
+                    row[f"{split}_step_change"] = st.mean(accs[s] - before[s] for s in shared)
+                previous[split] = accs
+            out.append(row)
+    return out
+
+
+def write_ladders_md(path, rows):
+    lines = ["Accuracy (%) as DAPO-style components are added one after another, per update schedule. "
+             "Step change is measured on the seeds both rungs have; a missing value means the run "
+             "has not finished.", ""]
+    for schedule in LADDERS:
+        lines += [f"**{schedule}**", "",
+                  "| Arm | Adds | Validation (seeds) | Step change | Test (seeds) | Step change |",
+                  "| --- | --- | --- | --- | --- | --- |"]
+        for r in (r for r in rows if r["schedule"] == schedule):
+            cell = lambda split: (f"{r[split + '_mean']:.1f} ({r[split + '_seeds']})"  # noqa: E731
+                                  if split + "_mean" in r else "—")
+            step = lambda split: (_signed(r[split + "_step_change"])  # noqa: E731
+                                  if split + "_step_change" in r else "—")
+            lines.append(f"| {r['arm']} | {r['adds']} | {cell('validation')} | {step('validation')} | "
+                         f"{cell('test')} | {step('test')} |")
+        lines.append("")
+    path.write_text("\n".join(lines))
 
 
 def write_claims_md(path, rows):
@@ -379,7 +445,25 @@ def header(fig, title, subtitle):
     return 1 - 0.68 / h  # top of the plotting area
 
 
-def binned(history, key, bins=40):
+def binned(history, key, bins=40, x_key=None):
+    """Average `key` in equal bins of training progress.
+
+    Progress is the log index, or with x_key the share of that cumulative counter's final value
+    (num_tokens counts every generation, so Dynamic Sampling's rejected groups move it too).
+    """
+    if x_key:
+        total = max((x[x_key] for x in history if x.get(x_key) is not None), default=0)
+        if not total:
+            return [], []
+        pts = [(x[x_key] / total, x[key]) for x in history
+               if x.get(key) is not None and x.get(x_key) is not None]
+        xs, ys = [], []
+        for b in range(bins):
+            vals = [v for f, v in pts if b / bins <= f < (b + 1) / bins or (b == bins - 1 and f == 1)]
+            if vals:
+                xs.append(100 * (b + 0.5) / bins)
+                ys.append(sum(vals) / len(vals))
+        return xs, ys
     pts = [(i, x[key]) for i, x in enumerate(history) if x.get(key) is not None]
     if not pts:
         return [], []
@@ -394,7 +478,8 @@ def binned(history, key, bins=40):
     return xs, ys
 
 
-def plot_curves(root, out, panels, key, ylabel, filename, title, subtitle, scale=1.0, ylim=None):
+def plot_curves(root, out, panels, key, ylabel, filename, title, subtitle, scale=1.0, ylim=None,
+                x_key=None, xlabel="training progress"):
     import matplotlib.pyplot as plt
     _rc()
     fig, axes = plt.subplots(1, len(panels), figsize=(2.75 * len(panels) + 0.4, 3.4), sharey=True,
@@ -406,7 +491,7 @@ def plot_curves(root, out, panels, key, ylabel, filename, title, subtitle, scale
         by_seed = len({parse_run(r)["arm"] + parse_run(r)["variant"] for r in runs}) == 1
         for i, run in enumerate(runs):
             info = parse_run(run)
-            xs, ys = binned(load_history(root / "runs" / run), key)
+            xs, ys = binned(load_history(root / "runs" / run), key, x_key=x_key)
             if not xs:
                 continue
             color = SEED_COLOR.get(info["seed"], SERIES[3]) if by_seed else SERIES[i % len(SERIES)]
@@ -419,7 +504,7 @@ def plot_curves(root, out, panels, key, ylabel, filename, title, subtitle, scale
         ax.set_xticks([0, 50, 100], ["0%", "50%", "100%"])
         if ylim:
             ax.set_ylim(*ylim)
-        ax.set_xlabel("training progress")
+        ax.set_xlabel(xlabel)
         ax.legend(loc="best", handlelength=1.2)
     if drawn:
         top = header(fig, title, subtitle)
@@ -553,6 +638,9 @@ def main():
     claim_rows = claims(rows)
     write_csv(args.output / "claims.csv", claim_rows)
     write_claims_md(args.output / "claims.md", claim_rows)
+    ladder_rows = ladders(rows)
+    write_csv(args.output / "ladders.csv", ladder_rows)
+    write_ladders_md(args.output / "ladders.md", ladder_rows)
     if args.no_figures:
         return
     for split in ("validation", "test"):
@@ -581,6 +669,23 @@ def main():
         plot_curves(args.collection, args.output, dynamics, "entropy", "token entropy",
                     "entropy_curves.png", "Policy entropy during training (K=1)",
                     "With one update per rollout the PPO ratio stays at 1, so clipping never acts here")
+    length_panels = [p for p in [("E0: GRPO baseline", seeds("E0")),
+                                 ("E1, E2, E3 (seed 42)", pick(["E1", "E2", "E3"])),
+                                 ("E3: Dr. GRPO core", seeds("E3")),
+                                 ("E7: token-level mean", seeds("E7"))] if p[1]]
+    if length_panels:
+        plot_curves(args.collection, args.output, length_panels, "completions/mean_length",
+                    "mean completion tokens", "length_curves.png",
+                    "Completion length during training",
+                    "All answers together: the training logs do not split length by correctness, "
+                    "as Dr. GRPO's Fig. 5 does", ylim=(0, 200))
+    ds = [p for p in [("E0: GRPO baseline", seeds("E0")), ("E5: Dynamic Sampling", seeds("E5"))] if p[1]]
+    if ds:
+        plot_curves(args.collection, args.output, ds, "rewards/reward_func/mean", "mean training reward",
+                    "reward_vs_budget.png", "Training reward against the generation budget used",
+                    "Rejected Dynamic Sampling groups count toward the budget; "
+                    "x is the share of all tokens generated", ylim=(0, 1), x_key="num_tokens",
+                    xlabel="share of generation budget used")
     multi = [p for p in [("K=4, peak LR 1e-6", pick(["E4C", "E4"])),
                          ("K=2, peak LR 5e-7", pick(["E4C-K2", "E4-K2"])),
                          ("16 mini-batches, peak LR 1e-6", pick(["E4C-MB16", "E4-MB16", "E6-MB16", "E8-MB16"])),
