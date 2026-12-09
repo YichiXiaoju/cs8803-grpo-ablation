@@ -270,6 +270,61 @@ def plot_length_by_correctness(rows, out, split="validation", locked_pct=90):
         "diverged K=4 arms are omitted. The axis starts above zero."))
 
 
+# DAPO Table 1 (Yu et al., 2025): AIME 2024 avg@32 as components are added in the paper's order.
+DAPO_TABLE1 = [("GRPO", 30), ("+ overlong filtering", 36), ("+ Clip-Higher", 38), ("+ soft overlong penalty", 41),
+               ("+ token-level loss", 42), ("+ Dynamic Sampling", 50)]
+OUR_LADDER = [("E4C-MB16", "GRPO, 16 mini-batches"), ("E4-MB16", "+ Clip-Higher"), ("E6-MB16", "+ Dynamic Sampling"),
+              ("E8-MB16", "+ token-level loss,\n  overlong filtering and penalty")]
+
+
+def plot_dapo_ladder(rows, out, split="validation"):
+    """DAPO's Table 1 next to the same cumulative ladder run here under DAPO's update schedule."""
+    import matplotlib.pyplot as plt
+    accs = {name: sorted((r["seed"], r["accuracy_pct"]) for r in rows
+                         if r["label"] == name and r["split"] == split) for name, _ in OUR_LADDER}
+    if not all(accs.values()):
+        return
+    _style()
+    fig, (left, right) = plt.subplots(1, 2, figsize=(DOUBLE, 2.5), gridspec_kw={"width_ratios": [1, 1.15]})
+    ys = range(len(DAPO_TABLE1))
+    vals = [v for _, v in DAPO_TABLE1]
+    colors = [FAINT] + [SERIES[1] if "Dynamic" in n else (SERIES[0] if "Clip" in n else BASE)
+                        for n, _ in DAPO_TABLE1[1:]]
+    left.barh(list(ys), vals, color=colors, height=0.62)
+    for y, v in zip(ys, vals):
+        left.text(v + 0.8, y, f"{v}", va="center", fontsize=7)
+    left.set_yticks(list(ys), [n for n, _ in DAPO_TABLE1])
+    left.set_ylim(len(DAPO_TABLE1) - 0.5, -0.6)
+    left.set_xlim(0, 58)
+    left.set_xlabel("AIME 2024 avg@32 (%)")
+    left.tick_params(axis="y", length=0)
+    left.spines["left"].set_visible(False)
+    _letter(left, "a", "DAPO, Qwen2.5-32B (paper, Table 1)")
+    lo = 5 * int(min(v for a in accs.values() for _, v in a) // 5) - 5
+    for y, (name, label) in enumerate(OUR_LADDER):
+        vals_ = [v for _, v in accs[name]]
+        color = SERIES[1] if name.startswith("E6") else (SERIES[0] if name.startswith("E4-") else BASE)
+        mean = st.mean(vals_)
+        right.plot([min(vals_), max(vals_)], [y, y], color=color, lw=1.0, alpha=0.5, zorder=2)
+        right.scatter(vals_, [y] * len(vals_), s=14, facecolor="white", edgecolor=color, lw=0.9, zorder=3)
+        right.scatter([mean], [y], s=34, marker="D", color=color, lw=0, zorder=4)
+        step = "" if y == 0 else f"  ({mean - st.mean(v for _, v in accs[OUR_LADDER[y - 1][0]]):+.1f})"
+        right.text(max(vals_) + 0.4, y, f"{mean:.1f}{step}", va="center", fontsize=7)
+    right.set_yticks(range(len(OUR_LADDER)), [lab for _, lab in OUR_LADDER])
+    right.set_ylim(len(OUR_LADDER) - 0.5, -0.6)
+    right.set_xlim(lo, lo + 18)
+    right.set_xlabel(f"GSM8K {split} accuracy (%), mean of 3 seeds")
+    right.tick_params(axis="y", length=0)
+    right.spines["left"].set_visible(False)
+    _letter(right, "b", "Ours, OLMo 2 1B, DAPO's update schedule")
+    fig.tight_layout(w_pad=2.0)
+    _save(fig, out, "dapo_ladder", (
+        "Adding DAPO's components one after another. (a) DAPO's Table 1. (b) The same idea here, three seeds "
+        "per rung (open circles; diamond = mean), under DAPO's 16-mini-batch schedule; numbers in brackets are the change "
+        "from the rung above. In both, Dynamic Sampling gives the largest step; here Clip-Higher does not "
+        "help. Panel (b) is a dot plot, so its axis need not start at zero."))
+
+
 def cap_x(rows):
     return max(r.get("max_new_tokens") or 192 for r in rows if (r.get("max_new_tokens") or 192) <= 192)
 
@@ -284,6 +339,7 @@ def make_figures(rows, root, out):
 
     for split in ("validation", "test"):
         plot_accuracy(rows, out, split)
+    plot_dapo_ladder(rows, out)
     plot_length_by_correctness(rows, out)
 
     _curves(root, out, "zero_gradient_groups", [
