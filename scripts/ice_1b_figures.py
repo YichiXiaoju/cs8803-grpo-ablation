@@ -38,7 +38,7 @@ NAME = {
     "E4-K2": "E4  K=2, Clip-Higher", "E6-K2": "E6  K=2, + DS", "E8-K2": "E8  K=2, DAPO-style",
     "E4C-MB16": "E4C  MB16, control", "E4-MB16": "E4  MB16, Clip-Higher", "E6-MB16": "E6  MB16, + DS",
     "E8-MB16": "E8  MB16, DAPO-style", "E0-L512": "E0  512 cap", "E7-L512": "E7  512 cap",
-    "E0-OP": "E0 + overlong penalty", "E0-OPG": "E0 + gated overlong penalty", "E0-TM": "E0, no gradient on answer tail",
+    "E0-OP": "E0 + overlong penalty", "E0-OPG": "E0, overlong penalty in mixed groups", "E0-TM": "E0, no gradient on answer tail",
 }
 CAPTIONS = {}
 
@@ -403,7 +403,7 @@ def make_figures(rows, root, out):
 
     _curves(root, out, "lock_in_checks", [
         ("Overlong penalty", [s("E0", seeds("E0"), BASE), s("penalty alone", seeds("E0-OP"), SERIES[1]),
-                              s("gated penalty", seeds("E0-OPG"), SERIES[2])]),
+                              s("penalty in mixed groups", seeds("E0-OPG"), SERIES[2])]),
         ("No gradient on the answer tail", [s("E0", seeds("E0"), BASE),
                                             s("E0, tail masked", seeds("E0-TM"), SERIES[0])]),
     ], "completions/clipped_ratio", "Rollouts cut at the cap (%)", (

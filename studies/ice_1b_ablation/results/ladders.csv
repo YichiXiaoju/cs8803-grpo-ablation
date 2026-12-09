@@ -1,0 +1,9 @@
+schedule,arm,adds,validation_mean,validation_seeds,test_mean,test_seeds,validation_step_change,test_step_change
+"reuse, K=2, peak LR 5e-7",E4C-K2,GRPO with two updates per rollout (control),53.6974,42,54.9772,42,,
+"reuse, K=2, peak LR 5e-7",E4-K2,+ Clip-Higher,55.2048,42,57.6223,42,1.5074,2.6451
+"reuse, K=2, peak LR 5e-7",E6-K2,+ Dynamic Sampling,56.6268,42,57.1672,42,1.4221,-0.4551
+"reuse, K=2, peak LR 5e-7",E8-K2,"+ token-level mean, overlong filtering and penalty",55.5461,42,56.6553,42,-1.0808,-0.5119
+"16 mini-batches, peak LR 1e-6",E4C-MB16,GRPO with 16 mini-batches per rollout (control),54.1809,42 43 44,54.2093,42 43 44,,
+"16 mini-batches, peak LR 1e-6",E4-MB16,+ Clip-Higher,53.0527,42 43 44,51.2704,42 43 44,-1.1282,-2.9389
+"16 mini-batches, peak LR 1e-6",E6-MB16,+ Dynamic Sampling,56.2476,42 43 44,56.3614,42 43 44,3.1949,5.0910
+"16 mini-batches, peak LR 1e-6",E8-MB16,"+ token-level mean, overlong filtering and penalty",56.5226,42 43 44,57.4706,42 43 44,0.2749,1.1092
