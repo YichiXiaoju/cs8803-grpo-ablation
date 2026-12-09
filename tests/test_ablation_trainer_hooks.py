@@ -18,11 +18,12 @@ EOS = 7
 ROW = {"prompt": "p", "ground_truth": "1"}
 
 
-def make(tmp_path, monkeypatch, outputs, shaped=None, dynamic=True, target=10**6):
+def make(tmp_path, monkeypatch, outputs, shaped=None, dynamic=True, target=10**6, groups=1):
     t = AblationTrainer.__new__(AblationTrainer)
+    t.groups_per_rollout = groups
     t.model = SimpleNamespace(training=True)
     t.accelerator = SimpleNamespace(num_processes=1)
-    t.args = SimpleNamespace(seed=42, generation_batch_size=4)
+    t.args = SimpleNamespace(seed=42, generation_batch_size=4 * groups)
     t.state = SimpleNamespace(global_step=3)
     t.train_dataset = [dict(prompt=f"q{i}", ground_truth=str(i)) for i in range(20)]
     t.eos_token_id = EOS
@@ -40,7 +41,7 @@ def make(tmp_path, monkeypatch, outputs, shaped=None, dynamic=True, target=10**6
 
 
 def out(lengths, adv, correct=None, masked=False):
-    ids = torch.full((4, max(lengths)), EOS)
+    ids = torch.full((len(lengths), max(lengths)), EOS)
     for i, n in enumerate(lengths):
         ids[i, :n - 1] = 1                      # n tokens including the EOS
     o = {"completion_ids": ids, "completion_mask": torch.zeros_like(ids) if masked else torch.ones_like(ids),
@@ -96,3 +97,22 @@ def test_ledger_group_cap_follows_length_cap(tmp_path):
     assert long_cap.tokens == 2854
     with pytest.raises(ValueError):
         long_cap.record(2, 2049, True)
+
+
+def test_mini_batch_rollout_records_each_group_once(tmp_path, monkeypatch):
+    rows = [dict(prompt=f"q{g}", ground_truth="1") for g in range(3) for _ in range(4)]
+    lengths = [10] * 4 + [20] * 4 + [30] * 4
+    t = make(tmp_path, monkeypatch, [out(lengths, [0.0] * 12)], dynamic=False, groups=3)
+    res = t._generate_and_score_completions(rows)
+    assert res["completion_ids"].shape[0] == 12
+    assert t.ledger.attempts == 3 and t.ledger.tokens == 40 + 80 + 120 and t.ledger.rejected_tokens == 0
+    # Zero-advantage groups are still trained on: this schedule never resamples.
+
+
+def test_mini_batch_rollout_checks_group_layout(tmp_path, monkeypatch):
+    t = make(tmp_path, monkeypatch, [], dynamic=False, groups=2)
+    with pytest.raises(ValueError):
+        t._generate_and_score_completions([ROW] * 4)  # one group where two were sampled
+    mixed = [dict(prompt=f"q{i % 2}", ground_truth="1") for i in range(8)]
+    with pytest.raises(ValueError):
+        t._generate_and_score_completions(mixed)  # prompts are not in blocks of four

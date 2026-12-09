@@ -1,0 +1,9 @@
+# E4C with DAPO's update schedule instead of TRL reuse: 16 prompts (64 completions) are
+# sampled at once and spent over 16 optimizer steps, each completion used once.
+# Same peak LR as E0 and DAPO (1e-6).
+experiment: E4C
+loss_type: grpo
+scale_rewards: group
+dynamic_sampling: false
+epsilon_high: 0.20
+groups_per_rollout: 16

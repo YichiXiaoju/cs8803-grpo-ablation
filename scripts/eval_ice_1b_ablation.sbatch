@@ -9,7 +9,7 @@
 set -euo pipefail
 arm="${1:?Specify E0, E1, E2, E3, E4, E4C, E5, E6, E7 or E8}"
 seed="${3:-}"  # optional seed of the run to evaluate
-case "$arm" in E0|E1|E2|E3|E4|E4C|E4-K2|E4C-K2|E6-K2|E8-K2|E0-L512|E7-L512|E5|E6|E7|E8) ;; *) exit 2 ;; esac
+case "$arm" in E0|E1|E2|E3|E4|E4C|E4-K2|E4C-K2|E4-MB16|E4C-MB16|E6-K2|E8-K2|E0-L512|E7-L512|E5|E6|E7|E8) ;; *) exit 2 ;; esac
 run="$arm${seed:+-s$seed}"
 scratch="$(readlink -f "$HOME/scratch")"
 root="${2:-$scratch/grpo-e0-code}"

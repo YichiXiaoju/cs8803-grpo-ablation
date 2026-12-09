@@ -73,10 +73,13 @@ class StopOnBudget(TrainerCallback):
 
 
 class AblationTrainer(GRPOTrainer):
-    def __init__(self, *args, ledger, dynamic_sampling, e0_tokens, shaped=None, **kwargs):
+    def __init__(self, *args, ledger, dynamic_sampling, e0_tokens, shaped=None, groups_per_rollout=1, **kwargs):
         super().__init__(*args, **kwargs)
-        if self.accelerator.num_processes != 1 or self.args.generation_batch_size != 4:
-            raise ValueError("The E0 rollout protocol requires one process and four completions per generation.")
+        if self.accelerator.num_processes != 1 or self.args.generation_batch_size != 4 * groups_per_rollout:
+            raise ValueError("The rollout protocol requires one process and four completions per sampled prompt.")
+        if groups_per_rollout > 1 and dynamic_sampling:
+            raise ValueError("Mini-batch rollouts are not combined with Dynamic Sampling.")
+        self.groups_per_rollout = groups_per_rollout
         self.ledger = ledger
         self.dynamic_sampling = dynamic_sampling
         self.e0_tokens = e0_tokens
@@ -100,8 +103,18 @@ class AblationTrainer(GRPOTrainer):
         if self.ledger.tokens >= self.ledger.target:
             raise BudgetReached
         step = self.state.global_step
-        if len(inputs) != 4 or len({row["prompt"] for row in inputs}) != 1:
-            raise ValueError("A rollout must contain four completions for exactly one prompt.")
+        groups = [inputs[i:i + 4] for i in range(0, len(inputs), 4)]
+        if len(groups) != self.groups_per_rollout or any(
+                len(g) != 4 or len({row["prompt"] for row in g}) != 1 for g in groups):
+            raise ValueError("A rollout must contain four completions for each of its prompts.")
+        if self.groups_per_rollout > 1:
+            # DAPO-style mini-batches: one generation for M prompts; TRL keeps the sampling
+            # policy's log-probs and spends the completions over M optimizer steps, once each.
+            result = super()._generate_and_score_completions(inputs)
+            per_completion = completion_token_counts(result["completion_ids"], self.eos_token_id)
+            for g in range(self.groups_per_rollout):
+                self.ledger.record(step, int(per_completion[4 * g:4 * g + 4].sum().item()), True)
+            return result
         # Replacement prompts come from the same frozen training split. The
         # attempt number is durable across a Slurm continuation.
         rng = random.Random((self.args.seed << 32) + self.ledger.attempts)
@@ -204,6 +217,7 @@ def main():
         temperature=cfg["temperature"], top_p=cfg["top_p"], learning_rate=cfg["learning_rate"],
         beta=cfg["beta"], epsilon=cfg["epsilon"], epsilon_high=treatment["epsilon_high"],
         num_iterations=treatment["num_iterations"], loss_type=loss, scale_rewards=scale,
+        steps_per_generation=4 * treatment["groups_per_rollout"],
         mask_truncated_completions=treatment["overlong_filtering"], bf16=True, gradient_checkpointing=True,
         logging_steps=1, save_strategy="steps", save_steps=100, save_total_limit=1,
         report_to="none", remove_unused_columns=False,
@@ -216,7 +230,7 @@ def main():
         model=cfg["model"], reward_funcs=shaped or reward_func, args=args, shaped=shaped,
         train_dataset=train, eval_dataset=evaluation, processing_class=tokenizer,
         callbacks=[StopOnBudget(ledger, deadline)], ledger=ledger,
-        dynamic_sampling=dynamic, e0_tokens=counts,
+        dynamic_sampling=dynamic, e0_tokens=counts, groups_per_rollout=treatment["groups_per_rollout"],
     )
     try:
         trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)

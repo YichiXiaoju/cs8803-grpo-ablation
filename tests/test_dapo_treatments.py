@@ -22,7 +22,7 @@ def test_original_arms_unchanged():
     assert validate_treatment({"experiment": "E5", "loss_type": "grpo", "scale_rewards": "group",
                                "dynamic_sampling": True}) == {
         "epsilon_high": None, "num_iterations": 1, "overlong_filtering": False, "overlong_penalty": False,
-        "learning_rate": None, "max_completion_length": None}
+        "learning_rate": None, "max_completion_length": None, "groups_per_rollout": 1}
 
 
 def test_e4_pair_differs_only_in_epsilon_high():
@@ -103,3 +103,42 @@ def test_l512_eval_config_changes_only_the_cap():
     a = yaml.safe_load((root / "ice_olmo_grpo.yaml").read_text())
     b = yaml.safe_load((root / "ice_olmo_grpo_L512.yaml").read_text())
     assert {k for k in a if a[k] != b[k]} == {"max_completion_length"} and b["max_completion_length"] == 512
+
+
+def _mini_batch(name, **extra):
+    c = cfg(name, **extra)
+    c.pop("num_iterations")
+    return c
+
+
+@pytest.mark.parametrize("name", ["E4C", "E4"])
+def test_mini_batch_schedule_replaces_reuse(name):
+    out = validate_treatment(_mini_batch(name, groups_per_rollout=16))
+    assert out["groups_per_rollout"] == 16 and out["num_iterations"] == 1
+    assert validate_treatment(cfg(name))["groups_per_rollout"] == 1
+    with pytest.raises(ValueError, match="not both"):
+        validate_treatment(cfg(name, groups_per_rollout=16))
+    for bad in (1, 65, True, 2.0):
+        with pytest.raises(ValueError):
+            validate_treatment(_mini_batch(name, groups_per_rollout=bad))
+    with pytest.raises(ValueError, match="num_iterations >= 2 or groups_per_rollout"):
+        validate_treatment(_mini_batch(name))
+
+
+@pytest.mark.parametrize("name", ["E0", "E5", "E6", "E7", "E8"])
+def test_mini_batch_schedule_only_for_clip_pair(name):
+    c = cfg(name, groups_per_rollout=16)
+    c.pop("num_iterations", None)
+    with pytest.raises(ValueError):
+        validate_treatment(c)
+
+
+def test_mb16_pair_differs_only_in_epsilon_high():
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[1] / "configs"
+    a, b = (yaml.safe_load((root / f"ice_olmo_1b_{n}-MB16.yaml").read_text()) for n in ("E4C", "E4"))
+    assert {k for k in a if a[k] != b[k]} == {"experiment", "epsilon_high"}
+    for c in (a, b):
+        t = validate_treatment(c)
+        assert t["groups_per_rollout"] == 16 and t["num_iterations"] == 1 and t["learning_rate"] is None

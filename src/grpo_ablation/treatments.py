@@ -1,13 +1,18 @@
 """Treatment definitions for the 1B ablation arms (single source of truth).
 
 Each arm fixes loss_type, scale_rewards and dynamic_sampling, plus optional DAPO
-fields. Multi-update arms (E4C, E4, E6, E8) must set num_iterations >= 2: with one
-update per rollout the importance ratio is exactly 1, so clipping can never fire.
+fields. Multi-update arms (E4C, E4, E6, E8) must leave the policy that sampled a
+rollout before the last update on it, or the importance ratio is exactly 1 and clipping
+can never fire. Two schedules do that:
+  * num_iterations=K: the same rollout is trained on K times (TRL's reuse);
+  * groups_per_rollout=M (E4C/E4 only): M prompts are sampled at once and spent over M
+    optimizer steps, each completion used once (DAPO's mini-batch schedule).
 """
 
 BASE_KEYS = ("experiment", "loss_type", "scale_rewards", "dynamic_sampling")
 OPTIONAL_KEYS = ("epsilon_high", "num_iterations", "overlong_filtering", "overlong_penalty", "learning_rate",
-                 "max_completion_length")
+                 "max_completion_length", "groups_per_rollout")
+MINI_BATCH = ("E4C", "E4")  # no Dynamic Sampling, so every sampled group is trained on
 MULTI_UPDATE = ("E4C", "E4", "E6", "E8")
 
 # arm -> (loss_type, scale_rewards, dynamic_sampling, required optional fields)
@@ -41,12 +46,20 @@ def validate_treatment(overrides: dict) -> dict:
     for key, value in extra.items():
         if overrides.get(key) != value:
             raise ValueError(f"{name} requires {key}={value!r}.")
-    tunable = {"num_iterations", "learning_rate", "max_completion_length"}
+    tunable = {"num_iterations", "learning_rate", "max_completion_length", "groups_per_rollout"}
     if keys - set(BASE_KEYS) - set(extra) - tunable:
         raise ValueError(f"{name} does not accept these fields: {sorted(keys - set(BASE_KEYS) - set(extra) - tunable)}")
     iterations = overrides.get("num_iterations", 1)
-    if name in MULTI_UPDATE and (not isinstance(iterations, int) or iterations < 2):
-        raise ValueError(f"{name} requires num_iterations >= 2")
+    groups = overrides.get("groups_per_rollout", 1)
+    if "groups_per_rollout" in overrides:
+        if name not in MINI_BATCH:
+            raise ValueError(f"{name} does not support groups_per_rollout")
+        if isinstance(groups, bool) or not isinstance(groups, int) or not 2 <= groups <= 64:
+            raise ValueError("groups_per_rollout must be an integer in [2, 64]")
+        if "num_iterations" in overrides:
+            raise ValueError("Use either num_iterations (reuse) or groups_per_rollout (mini-batches), not both")
+    elif name in MULTI_UPDATE and (not isinstance(iterations, int) or iterations < 2):
+        raise ValueError(f"{name} requires num_iterations >= 2 or groups_per_rollout >= 2")
     if name not in MULTI_UPDATE and "num_iterations" in overrides:
         raise ValueError(f"{name} uses one update per rollout; remove num_iterations")
     # Multi-update arms may lower the peak LR so K reused updates do not multiply the
@@ -68,4 +81,5 @@ def validate_treatment(overrides: dict) -> dict:
         "overlong_penalty": bool(overrides.get("overlong_penalty", False)),
         "learning_rate": None if lr is None else float(lr),
         "max_completion_length": cap,
+        "groups_per_rollout": groups,
     }
