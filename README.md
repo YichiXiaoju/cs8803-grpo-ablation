@@ -95,7 +95,7 @@ This writes:
 - `arms.csv`: mean, SD and range over seeds, plus how many seeds locked in at the length cap.
 - `claims.csv` and `claims.md`: each claim of Dr. GRPO and DAPO next to the matching measurement here, with per-seed differences on the seeds both arms share. Each row is marked as the paper's main claim, its mechanism, or our own check.
 - `ladders.csv` and `ladders.md`: DAPO-style cumulative ablation (control, + Clip-Higher, + Dynamic Sampling, + the rest of E8) for both update schedules.
-- Figures: `accuracy_*.png`, `length_by_correctness_validation.png`, `length_curves.png`, `zero_gradient_groups.png`, `reward_vs_budget.png`, `entropy_curves.png`, `truncation_curves.png`, `multi_update_*.png` and `length_cap_sensitivity.png`.
+- Figures, each as a vector PDF for the report and a PNG (`scripts/ice_1b_figures.py`): `accuracy_*`, `length_by_correctness_validation`, `length_curves`, `zero_gradient_groups`, `reward_vs_budget`, `entropy_curves`, `truncation_curves`, `multi_update_*` and `length_cap_sensitivity`. `FIGURES.md` holds a suggested caption for each.
 
 Per-answer records are about 3 MB per run, so they stay on ICE rather than in Git.
 

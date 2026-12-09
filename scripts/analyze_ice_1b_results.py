@@ -4,7 +4,7 @@
 
 Writes runs.csv (one row per run and split), arms.csv (mean and spread over seeds),
 claims.csv / claims.md (each paper's claim next to the matching measurement here)
-and PNG figures. Runs whose files are missing are skipped, so the script can be
+and figures (PDF and PNG, see scripts/ice_1b_figures.py). Runs whose files are missing are skipped, so the script can be
 re-run as new results arrive. Run with PYTHONPATH=src.
 """
 
@@ -387,64 +387,6 @@ def write_csv(path, rows):
             writer.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in row.items()})
 
 
-# Plotting: light surface, fixed categorical order (first three slots are all-pairs safe).
-SURFACE, INK, MUTED, FAINT, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#8a8984", "#e9e8e4"
-SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
-SEED_COLOR = {42: SERIES[0], 43: SERIES[1], 44: SERIES[2]}
-SEED_OFFSET = {42: -0.16, 43: 0.0, 44: 0.16}
-SECTIONS = [
-    ("Untrained", ["base"]),
-    ("Baseline", ["E0"]),
-    ("Dr. GRPO", ["E1", "E2", "E3"]),
-    ("DAPO, one change", ["E5", "E7"]),
-    ("DAPO, reused rollouts", ["E4C", "E4", "E4C-K2", "E4-K2", "E6", "E6-K2", "E8", "E8-K2"]),
-    ("DAPO, mini-batch rollouts", ["E4C-MB16", "E4-MB16", "E6-MB16", "E8-MB16"]),
-    ("192 → 512-token cap", ["E0-L512", "E7-L512"]),
-]
-SHORT = {
-    "base": "OLMo 2 1B, no training", "E0": "GRPO baseline", "E1": "fixed length denominator", "E2": "no std scaling",
-    "E3": "Dr. GRPO core (E1+E2)", "E5": "Dynamic Sampling", "E7": "token-level mean",
-    "E4C": "K=4 control", "E4": "K=4 + Clip-Higher", "E4C-K2": "K=2 control",
-    "E4-K2": "K=2 + Clip-Higher", "E4C-MB16": "16 mini-batches, control",
-    "E4-MB16": "16 mini-batches + Clip-Higher", "E6-MB16": "16 mini-batches + Clip-Higher + DS",
-    "E8-MB16": "DAPO-style, 16 mini-batches", "E6": "K=4 + Clip-Higher + DS", "E6-K2": "K=2 + Clip-Higher + DS",
-    "E8": "DAPO-style, K=4", "E8-K2": "DAPO-style, K=2", "E0-L512": "GRPO, 512 cap",
-    "E7-L512": "token-level mean, 512 cap",
-}
-
-
-def _rc():
-    import matplotlib as mpl
-    mpl.rcParams.update({
-        "font.family": "sans-serif",
-        "font.sans-serif": ["Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans"],
-        "font.size": 9, "axes.titlesize": 10, "axes.labelsize": 9,
-        "axes.edgecolor": GRID, "axes.labelcolor": MUTED, "xtick.color": MUTED, "ytick.color": MUTED,
-        "xtick.major.size": 0, "ytick.major.size": 0, "lines.solid_capstyle": "round",
-        "figure.facecolor": SURFACE, "axes.facecolor": SURFACE, "savefig.facecolor": SURFACE,
-        "legend.frameon": False, "legend.fontsize": 8.5,
-    })
-
-
-def style(ax, title=None, ylabel=None, grid="y"):
-    if title:
-        ax.set_title(title, color=INK, loc="left", pad=8, fontweight="medium")
-    if ylabel:
-        ax.set_ylabel(ylabel)
-    ax.grid(axis=grid, color=GRID, linewidth=0.8)
-    ax.set_axisbelow(True)
-    for side in ("top", "right", "left", "bottom"):
-        ax.spines[side].set_visible(False)
-
-
-def header(fig, title, subtitle):
-    """Title and subtitle at fixed inch offsets from the top, whatever the figure height."""
-    h = fig.get_figheight()
-    fig.text(0.012, 1 - 0.10 / h, title, ha="left", va="top", fontsize=12, color=INK, fontweight="bold")
-    fig.text(0.012, 1 - 0.38 / h, subtitle, ha="left", va="top", fontsize=9, color=MUTED)
-    return 1 - 0.68 / h  # top of the plotting area
-
-
 def binned(history, key, bins=40, x_key=None):
     """Average `key` in equal bins of training progress.
 
@@ -461,7 +403,7 @@ def binned(history, key, bins=40, x_key=None):
         for b in range(bins):
             vals = [v for f, v in pts if b / bins <= f < (b + 1) / bins or (b == bins - 1 and f == 1)]
             if vals:
-                xs.append(100 * (b + 0.5) / bins)
+                xs.append(round(100 * (b + 0.5) / bins, 6))
                 ys.append(sum(vals) / len(vals))
         return xs, ys
     pts = [(i, x[key]) for i, x in enumerate(history) if x.get(key) is not None]
@@ -473,154 +415,10 @@ def binned(history, key, bins=40, x_key=None):
         lo, hi = b * n / bins, (b + 1) * n / bins
         vals = [v for i, v in pts if lo <= i < hi]
         if vals:
-            xs.append(100 * (lo + hi) / 2 / n)
+            xs.append(round(100 * (b + 0.5) / bins, 6))  # bin centre, identical for every run
             ys.append(sum(vals) / len(vals))
     return xs, ys
 
-
-def plot_curves(root, out, panels, key, ylabel, filename, title, subtitle, scale=1.0, ylim=None,
-                x_key=None, xlabel="training progress"):
-    import matplotlib.pyplot as plt
-    _rc()
-    fig, axes = plt.subplots(1, len(panels), figsize=(2.75 * len(panels) + 0.4, 3.4), sharey=True,
-                             squeeze=False)
-    axes = axes[0]
-    drawn = False
-    for ax, (panel, runs) in zip(axes, panels):
-        style(ax, panel, ylabel if ax is axes[0] else None)
-        by_seed = len({parse_run(r)["arm"] + parse_run(r)["variant"] for r in runs}) == 1
-        for i, run in enumerate(runs):
-            info = parse_run(run)
-            xs, ys = binned(load_history(root / "runs" / run), key, x_key=x_key)
-            if not xs:
-                continue
-            color = SEED_COLOR.get(info["seed"], SERIES[3]) if by_seed else SERIES[i % len(SERIES)]
-            name = f"seed {info['seed']}" if by_seed else label(info)
-            ys = [y * scale for y in ys]
-            ax.plot(xs, ys, color=color, linewidth=1.8, label=name, solid_joinstyle="round")
-            ax.scatter(xs[-1:], ys[-1:], s=22, color=color, edgecolors=SURFACE, linewidths=1.5, zorder=3)
-            drawn = True
-        ax.set_xlim(0, 100)
-        ax.set_xticks([0, 50, 100], ["0%", "50%", "100%"])
-        if ylim:
-            ax.set_ylim(*ylim)
-        ax.set_xlabel(xlabel)
-        ax.legend(loc="best", handlelength=1.2)
-    if drawn:
-        top = header(fig, title, subtitle)
-        fig.tight_layout(rect=(0, 0, 1, top), w_pad=1.6)
-        fig.savefig(out / filename, dpi=220)
-    plt.close(fig)
-
-
-def plot_accuracy(rows, out, split):
-    import matplotlib.pyplot as plt
-    from matplotlib.lines import Line2D
-    _rc()
-    rows = [r for r in rows if r["split"] == split]
-    if not rows:
-        return
-    present = {r["label"] for r in rows}
-    layout, y, ticks = [], 0, []
-    for section, names in SECTIONS:
-        names = [n for n in names if n in present]
-        if not names:
-            continue
-        layout.append(("section", section, y))
-        y += 0.9
-        for n in names:
-            layout.append(("arm", n, y))
-            ticks.append((y, f"{n}  {SHORT.get(n, '')}"))
-            y += 1
-        y += 0.35
-    fig, ax = plt.subplots(figsize=(7.2, 0.36 * y + 1.3))
-    style(ax, grid="x")
-    e0 = [r["accuracy_pct"] for r in rows if r["label"] == "E0"]
-    if e0:
-        ref = st.mean(e0)
-        ax.axvline(ref, color=FAINT, linewidth=1, zorder=1)
-        ax.text(ref + 0.8, -0.45, f"E0 mean {ref:.1f}", ha="left", va="center", fontsize=8, color=MUTED)
-    for kind, name, yy in layout:
-        if kind == "section":
-            ax.text(-0.02, yy, name.upper(), ha="right", va="center", fontsize=7.5, color=FAINT,
-                    fontweight="bold", transform=ax.get_yaxis_transform())
-            continue
-        vals = sorted((r["seed"], r["accuracy_pct"]) for r in rows if r["label"] == name)
-        accs = [v for _, v in vals]
-        if len(accs) > 1:
-            ax.hlines(yy, min(accs), max(accs), color="#d6d5d0", linewidth=7, zorder=2, capstyle="round")
-        for seed, v in vals:
-            ax.scatter(v, yy, s=46, color=SEED_COLOR.get(seed, SERIES[3]), edgecolors=SURFACE,
-                       linewidths=2, zorder=4)
-        mean = st.mean(accs)
-        ax.text(max(accs) + 3, yy, f"{mean:.1f}" + (f"  (n={len(accs)})" if len(accs) > 1 else "") + ("  diverged" if mean < 1 else ""),
-                va="center", fontsize=8.5, color=INK)
-    ax.set_yticks([t for t, _ in ticks], [l for _, l in ticks], fontsize=8.5, color=INK)
-    ax.set_ylim(y - 0.2, -0.9)
-    ax.set_xlim(-1.5, 72)
-    ax.set_xlabel("per-answer accuracy (%)")
-    handles = [Line2D([], [], marker="o", linestyle="", markersize=6.5, color=c, label=f"seed {s}")
-               for s, c in SEED_COLOR.items()]
-    fig.legend(handles=handles, loc="upper right", ncol=3, bbox_to_anchor=(0.995, 0.985))
-    header(fig, f"GSM8K {split} accuracy by arm",
-           "879 questions × 4 samples · dots are training seeds, grey bar spans their range, number is the mean")
-    height = 0.36 * y + 1.3
-    fig.subplots_adjust(left=0.37, right=0.9, top=1 - 1.0 / height, bottom=0.55 / height)
-    fig.savefig(out / f"accuracy_{split}.png", dpi=220)
-    plt.close(fig)
-
-
-def plot_length_by_correctness(rows, out, split="validation"):
-    """Mean length of correct vs wrong answers, one row per arm, one pair of dots per seed."""
-    import matplotlib.pyplot as plt
-    from matplotlib.lines import Line2D
-    _rc()
-    rows = [r for r in rows if r["split"] == split and r.get("wrong_mean_tokens") is not None
-            and r.get("correct_mean_tokens") is not None and r["accuracy_pct"] > 1]
-    if not rows:
-        return
-    present = {r["label"] for r in rows}
-    order = [n for _, names in SECTIONS for n in names if n in present]
-    right_c, wrong_c = SERIES[0], SERIES[1]
-    fig, ax = plt.subplots(figsize=(7.2, 0.42 * len(order) + 1.9))
-    style(ax, grid="x")
-    cap = max(r.get("max_new_tokens") or 192 for r in rows)
-    for yy, name in enumerate(order):
-        members = sorted((r for r in rows if r["label"] == name), key=lambda r: r["seed"])
-        for k, r in enumerate(members):
-            y = yy + (k - (len(members) - 1) / 2) * 0.22
-            a, b = r["correct_mean_tokens"], r["wrong_mean_tokens"]
-            if r["truncation_rate_pct"] > LOCKED_IN_PCT:
-                # Correct and wrong answers both run to the cap; one marker stands for both.
-                ax.scatter([b], [y], s=40, marker="D", color=INK, edgecolors=SURFACE, linewidths=1.6, zorder=4)
-                continue
-            ax.plot([a, b], [y, y], color="#d6d5d0", linewidth=2.2, zorder=2, solid_capstyle="round")
-            ax.scatter([a], [y], s=34, color=right_c, edgecolors=SURFACE, linewidths=1.6, zorder=4)
-            ax.scatter([b], [y], s=34, color=wrong_c, edgecolors=SURFACE, linewidths=1.6, zorder=4)
-        locked = sum(r["truncation_rate_pct"] > LOCKED_IN_PCT for r in members)
-        note = f"{len(members)} seed{'s' if len(members) > 1 else ''}"
-        if locked:
-            note += f", {locked} locked in at cap"
-        ax.text(cap + 14, yy, note, va="center", fontsize=8, color=MUTED)
-    ax.axvline(192, color=FAINT, linewidth=1, linestyle=(0, (3, 3)), zorder=1)
-    ax.text(192, -0.85, "192 cap", ha="center", va="bottom", fontsize=8, color=MUTED)
-    ax.set_yticks(range(len(order)), [f"{n}  {SHORT.get(n, '')}" for n in order], fontsize=8.5, color=INK)
-    ax.set_ylim(len(order) - 0.4, -1.0)
-    ax.set_xlim(0, cap + 85)
-    ax.set_xlabel("mean generated tokens per answer")
-    handles = [Line2D([], [], marker="o", linestyle="", markersize=6, color=right_c, label="correct answers"),
-               Line2D([], [], marker="o", linestyle="", markersize=6, color=wrong_c, label="wrong answers"),
-               Line2D([], [], marker="D", linestyle="", markersize=5.5, color=INK,
-                      label="both at the cap (locked in)")]
-    height = 0.42 * len(order) + 1.9
-    fig.set_figheight(height)
-    header(fig, "Length of correct vs. wrong answers",
-           f"GSM8K {split} · one pair of dots per training seed · diverged K=4 arms omitted")
-    fig.legend(handles=handles, loc="upper left", ncol=3, bbox_to_anchor=(0.004, 1 - 0.62 / height),
-               columnspacing=1.6, handletextpad=0.4)
-    fig.subplots_adjust(left=0.33, right=0.97, top=1 - 1.3 / height, bottom=0.6 / height)
-    fig.savefig(out / f"length_by_correctness_{split}.png", dpi=220)
-    plt.close(fig)
 
 
 def main():
@@ -643,67 +441,8 @@ def main():
     write_ladders_md(args.output / "ladders.md", ladder_rows)
     if args.no_figures:
         return
-    for split in ("validation", "test"):
-        plot_accuracy(rows, args.output, split)
-    plot_length_by_correctness(rows, args.output)
-    have = {p.name for p in (args.collection / "runs").glob("*")}
-    pick = lambda names: [n for n in names if n in have]  # noqa: E731
-    seeds = lambda arm: pick([arm, f"{arm}-s43", f"{arm}-s44"])  # noqa: E731
-    length_panels = [(f"{a}: {TREATMENT[a]}", seeds(a)) for a in ("E0", "E5", "E7")]
-    length_panels.append(("single-seed normalization arms", pick(["E1", "E2", "E3"])))
-    length_panels = [p for p in length_panels if p[1]]
-    plot_curves(args.collection, args.output, length_panels, "completions/clipped_ratio",
-                "rollouts truncated (%)", "truncation_curves.png",
-                "Share of training rollouts cut off at the 192-token cap",
-                "Runs either stay near 10% or lock in at 100% (answer, then repeat until the cap); "
-                "seed-42 E0 kept no training log", scale=100, ylim=(-3, 105))
-    dynamics = [p for p in [("E0: GRPO baseline", seeds("E0")),
-                            ("E5: Dynamic Sampling", seeds("E5")),
-                            ("E2 and E3: no std scaling", pick(["E2", "E2-s43", "E2-s44", "E3"]))] if p[1]]
-    if dynamics:
-        plot_curves(args.collection, args.output, dynamics, "frac_reward_zero_std",
-                    "groups with identical rewards (%)", "zero_gradient_groups.png",
-                    "Groups that give GRPO no gradient",
-                    "All four answers right or all wrong · Dynamic Sampling curves include the groups it rejects",
-                    scale=100, ylim=(-3, 103))
-        plot_curves(args.collection, args.output, dynamics, "entropy", "token entropy",
-                    "entropy_curves.png", "Policy entropy during training (K=1)",
-                    "With one update per rollout the PPO ratio stays at 1, so clipping never acts here")
-    length_panels = [p for p in [("E0: GRPO baseline", seeds("E0")),
-                                 ("E1, E2, E3 (seed 42)", pick(["E1", "E2", "E3"])),
-                                 ("E3: Dr. GRPO core", seeds("E3")),
-                                 ("E7: token-level mean", seeds("E7"))] if p[1]]
-    if length_panels:
-        plot_curves(args.collection, args.output, length_panels, "completions/mean_length",
-                    "mean completion tokens", "length_curves.png",
-                    "Completion length during training",
-                    "All answers together: the training logs do not split length by correctness, "
-                    "as Dr. GRPO's Fig. 5 does", ylim=(0, 200))
-    ds = [p for p in [("E0: GRPO baseline", seeds("E0")), ("E5: Dynamic Sampling", seeds("E5"))] if p[1]]
-    if ds:
-        plot_curves(args.collection, args.output, ds, "rewards/reward_func/mean", "mean training reward",
-                    "reward_vs_budget.png", "Training reward against the generation budget used",
-                    "Rejected Dynamic Sampling groups count toward the budget; "
-                    "x is the share of all tokens generated", ylim=(0, 1), x_key="num_tokens",
-                    xlabel="share of generation budget used")
-    multi = [p for p in [("K=4, peak LR 1e-6", pick(["E4C", "E4"])),
-                         ("K=2, peak LR 5e-7", pick(["E4C-K2", "E4-K2"])),
-                         ("16 mini-batches, peak LR 1e-6", pick(["E4C-MB16", "E4-MB16", "E6-MB16", "E8-MB16"])),
-                         ("with Dynamic Sampling", pick(["E6", "E8", "E6-K2", "E8-K2"]))] if p[1]]
-    if multi:
-        plot_curves(args.collection, args.output, multi, "reward", "mean training reward",
-                    "multi_update_reward.png", "Training reward when each rollout is reused K times",
-                    "E8 reward includes the overlong penalty; Dynamic Sampling curves average all attempted groups")
-        plot_curves(args.collection, args.output, multi, "entropy", "token entropy",
-                    "multi_update_entropy.png", "Policy entropy when each rollout is reused K times",
-                    "Rising entropy marks the drift into unreadable text")
-    caps = [p for p in [("E0 vs E0-L512", pick(["E0-s43", "E0-L512"])),
-                        ("E7 vs E7-L512", pick(["E7", "E7-L512"]))] if len(p[1]) == 2]
-    if caps:
-        plot_curves(args.collection, args.output, caps, "completions/mean_length",
-                    "mean completion tokens", "length_cap_sensitivity.png",
-                    "Completion length with a 192- vs 512-token cap",
-                    "Same token budget; only the cap differs")
+    from ice_1b_figures import make_figures
+    make_figures(rows, args.collection, args.output)
 
 
 if __name__ == "__main__":
