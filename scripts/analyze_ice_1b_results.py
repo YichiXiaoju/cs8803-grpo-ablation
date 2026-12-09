@@ -259,6 +259,8 @@ CLAIMS = [
      "E0", "E7", "accuracy_pct", "accuracy (%)"),
     ("DAPO", MAIN, "The combined recipe beats GRPO",
      "E0", "E8-K2", "accuracy_pct", "accuracy (%)"),
+    ("DAPO", MAIN, "The combined recipe beats GRPO (DAPO's mini-batch schedule)",
+     "E0", "E8-MB16", "accuracy_pct", "accuracy (%)"),
     ("Length cap", OURS, "Lock-in at the cap is caused by the 192-token limit",
      "E0", "E0-L512", "truncation_rate_pct", "answers cut off at the cap (%)"),
     ("Length cap", OURS, "Token-level mean behaves differently with room for longer answers",
@@ -330,7 +332,7 @@ SECTIONS = [
     ("Dr. GRPO", ["E1", "E2", "E3"]),
     ("DAPO, one change", ["E5", "E7"]),
     ("DAPO, reused rollouts", ["E4C", "E4", "E4C-K2", "E4-K2", "E6", "E6-K2", "E8", "E8-K2"]),
-    ("DAPO, mini-batch rollouts", ["E4C-MB16", "E4-MB16"]),
+    ("DAPO, mini-batch rollouts", ["E4C-MB16", "E4-MB16", "E6-MB16", "E8-MB16"]),
     ("192 → 512-token cap", ["E0-L512", "E7-L512"]),
 ]
 SHORT = {
@@ -338,7 +340,8 @@ SHORT = {
     "E3": "Dr. GRPO core (E1+E2)", "E5": "Dynamic Sampling", "E7": "token-level mean",
     "E4C": "K=4 control", "E4": "K=4 + Clip-Higher", "E4C-K2": "K=2 control",
     "E4-K2": "K=2 + Clip-Higher", "E4C-MB16": "16 mini-batches, control",
-    "E4-MB16": "16 mini-batches + Clip-Higher", "E6": "K=4 + Clip-Higher + DS", "E6-K2": "K=2 + Clip-Higher + DS",
+    "E4-MB16": "16 mini-batches + Clip-Higher", "E6-MB16": "16 mini-batches + Clip-Higher + DS",
+    "E8-MB16": "DAPO-style, 16 mini-batches", "E6": "K=4 + Clip-Higher + DS", "E6-K2": "K=2 + Clip-Higher + DS",
     "E8": "DAPO-style, K=4", "E8-K2": "DAPO-style, K=2", "E0-L512": "GRPO, 512 cap",
     "E7-L512": "token-level mean, 512 cap",
 }
@@ -580,7 +583,7 @@ def main():
                     "With one update per rollout the PPO ratio stays at 1, so clipping never acts here")
     multi = [p for p in [("K=4, peak LR 1e-6", pick(["E4C", "E4"])),
                          ("K=2, peak LR 5e-7", pick(["E4C-K2", "E4-K2"])),
-                         ("16 mini-batches, peak LR 1e-6", pick(["E4C-MB16", "E4-MB16"])),
+                         ("16 mini-batches, peak LR 1e-6", pick(["E4C-MB16", "E4-MB16", "E6-MB16", "E8-MB16"])),
                          ("with Dynamic Sampling", pick(["E6", "E8", "E6-K2", "E8-K2"]))] if p[1]]
     if multi:
         plot_curves(args.collection, args.output, multi, "reward", "mean training reward",

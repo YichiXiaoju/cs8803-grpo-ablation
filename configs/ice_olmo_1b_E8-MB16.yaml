@@ -1,0 +1,11 @@
+# DAPO-style full recipe with DAPO's update schedule: 16 informative groups (refilled after
+# Dynamic Sampling) are spent over 16 optimizer steps, each completion used once, so
+# Clip-Higher acts as in DAPO. Same peak LR as E0 and DAPO (1e-6).
+experiment: E8
+loss_type: dapo
+scale_rewards: group
+dynamic_sampling: true
+epsilon_high: 0.28
+overlong_filtering: true
+overlong_penalty: true
+groups_per_rollout: 16

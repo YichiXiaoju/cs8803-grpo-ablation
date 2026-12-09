@@ -77,8 +77,6 @@ class AblationTrainer(GRPOTrainer):
         super().__init__(*args, **kwargs)
         if self.accelerator.num_processes != 1 or self.args.generation_batch_size != 4 * groups_per_rollout:
             raise ValueError("The rollout protocol requires one process and four completions per sampled prompt.")
-        if groups_per_rollout > 1 and dynamic_sampling:
-            raise ValueError("Mini-batch rollouts are not combined with Dynamic Sampling.")
         self.groups_per_rollout = groups_per_rollout
         self.ledger = ledger
         self.dynamic_sampling = dynamic_sampling
@@ -108,13 +106,7 @@ class AblationTrainer(GRPOTrainer):
                 len(g) != 4 or len({row["prompt"] for row in g}) != 1 for g in groups):
             raise ValueError("A rollout must contain four completions for each of its prompts.")
         if self.groups_per_rollout > 1:
-            # DAPO-style mini-batches: one generation for M prompts; TRL keeps the sampling
-            # policy's log-probs and spends the completions over M optimizer steps, once each.
-            result = super()._generate_and_score_completions(inputs)
-            per_completion = completion_token_counts(result["completion_ids"], self.eos_token_id)
-            for g in range(self.groups_per_rollout):
-                self.ledger.record(step, int(per_completion[4 * g:4 * g + 4].sum().item()), True)
-            return result
+            return self._mini_batch_rollout(inputs, step)
         # Replacement prompts come from the same frozen training split. The
         # attempt number is durable across a Slurm continuation.
         rng = random.Random((self.args.seed << 32) + self.ledger.attempts)
@@ -136,6 +128,84 @@ class AblationTrainer(GRPOTrainer):
             if self.ledger.tokens >= self.ledger.target:
                 raise BudgetReached
             inputs = [self.train_dataset[rng.randrange(len(self.train_dataset))]] * 4
+
+
+    def _mini_batch_rollout(self, inputs, step):
+        """DAPO-style rollout: M groups sampled together and spent over M optimizer steps.
+
+        TRL keeps the sampling policy's log-probs, so later mini-batches see ratios away from 1.
+        With Dynamic Sampling, groups whose four answers agree are dropped and new prompts are
+        sampled until M informative groups are collected, as in DAPO; every attempted group
+        still counts toward the token budget.
+        """
+        m = self.groups_per_rollout
+        rng = random.Random((self.args.seed << 32) + self.ledger.attempts)
+        kept, batch = [], inputs
+        while True:
+            result = super()._generate_and_score_completions(batch)
+            counts = completion_token_counts(result["completion_ids"], self.eos_token_id)
+            for g in range(len(batch) // 4):
+                rows = slice(4 * g, 4 * g + 4)
+                if self.shaped is not None:
+                    # Shaped rewards make advantages nonzero even for all-correct groups.
+                    informative = 0 < sum(self.shaped.last_correct[rows]) < 4
+                else:
+                    informative = bool(result["advantages"][rows].ne(0).any().item())
+                accepted = not self.dynamic_sampling or informative
+                self.ledger.record(step, int(counts[rows].sum().item()), accepted)
+                if accepted:
+                    kept.append(_take_rows(result, rows))
+            if len(kept) == m:
+                break
+            if self.ledger.tokens >= self.ledger.target:
+                raise BudgetReached
+            need = m - len(kept)
+            batch = [row for _ in range(need)
+                     for row in [self.train_dataset[rng.randrange(len(self.train_dataset))]] * 4]
+        merged = _merge_rows(kept, self.pad_token_id)
+        # TRL normalizes the DAPO token-level loss by the completion tokens of the whole
+        # generation batch, so each of the M optimizer steps would get about 1/M of the usual
+        # gradient. Normalize by the average tokens per optimizer step instead.
+        total = completion_token_counts(merged["completion_ids"], self.eos_token_id).sum()
+        merged["num_items_in_batch"] = total.float() / m
+        return merged
+
+
+def _take_rows(result, rows):
+    out = {}
+    for key, value in result.items():
+        if isinstance(value, torch.Tensor) and value.ndim >= 1:
+            out[key] = value[rows]
+        elif value is None or (isinstance(value, torch.Tensor) and value.ndim == 0):
+            out[key] = value
+        else:
+            raise ValueError(f"Cannot split rollout field {key!r} of type {type(value).__name__}")
+    return out
+
+
+def _merge_rows(parts, pad_id):
+    """Concatenate per-group rollout dicts, padding token dimensions to a common width.
+
+    Prompt tensors are left-padded and completion-side tensors right-padded, as TRL pads them.
+    """
+    merged = {}
+    for key, first in parts[0].items():
+        if first is None or (isinstance(first, torch.Tensor) and first.ndim == 0):
+            merged[key] = first
+            continue
+        values = [p[key] for p in parts]
+        if first.ndim == 1:
+            merged[key] = torch.cat(values)
+            continue
+        if first.ndim != 2:
+            raise ValueError(f"Unexpected rollout field {key!r} with shape {tuple(first.shape)}")
+        width = max(v.shape[1] for v in values)
+        fill = pad_id if key.endswith("_ids") else 0
+        left = key.startswith("prompt")
+        merged[key] = torch.cat([
+            torch.nn.functional.pad(v, (width - v.shape[1], 0) if left else (0, width - v.shape[1]), value=fill)
+            for v in values])
+    return merged
 
 
 def token_curve(path):

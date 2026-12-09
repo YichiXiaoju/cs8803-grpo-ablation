@@ -5,15 +5,16 @@ fields. Multi-update arms (E4C, E4, E6, E8) must leave the policy that sampled a
 rollout before the last update on it, or the importance ratio is exactly 1 and clipping
 can never fire. Two schedules do that:
   * num_iterations=K: the same rollout is trained on K times (TRL's reuse);
-  * groups_per_rollout=M (E4C/E4 only): M prompts are sampled at once and spent over M
-    optimizer steps, each completion used once (DAPO's mini-batch schedule).
+  * groups_per_rollout=M: M prompts are sampled at once and spent over M optimizer
+    steps, each completion used once (DAPO's mini-batch schedule). With Dynamic Sampling
+    the M groups are the informative ones, refilled as in DAPO.
 """
 
 BASE_KEYS = ("experiment", "loss_type", "scale_rewards", "dynamic_sampling")
 OPTIONAL_KEYS = ("epsilon_high", "num_iterations", "overlong_filtering", "overlong_penalty", "learning_rate",
                  "max_completion_length", "groups_per_rollout")
-MINI_BATCH = ("E4C", "E4")  # no Dynamic Sampling, so every sampled group is trained on
 MULTI_UPDATE = ("E4C", "E4", "E6", "E8")
+MINI_BATCH = MULTI_UPDATE  # every multi-update arm may use the mini-batch schedule
 
 # arm -> (loss_type, scale_rewards, dynamic_sampling, required optional fields)
 SETTINGS = {

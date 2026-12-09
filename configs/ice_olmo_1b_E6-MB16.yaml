@@ -1,0 +1,9 @@
+# E6 (Clip-Higher + Dynamic Sampling) with DAPO's update schedule: 16 informative groups
+# (refilled after Dynamic Sampling drops groups whose answers all agree) are spent over
+# 16 optimizer steps, each completion used once. Same peak LR as E0 and DAPO (1e-6).
+experiment: E6
+loss_type: grpo
+scale_rewards: group
+dynamic_sampling: true
+epsilon_high: 0.28
+groups_per_rollout: 16

@@ -125,8 +125,8 @@ def test_mini_batch_schedule_replaces_reuse(name):
         validate_treatment(_mini_batch(name))
 
 
-@pytest.mark.parametrize("name", ["E0", "E5", "E6", "E7", "E8"])
-def test_mini_batch_schedule_only_for_clip_pair(name):
+@pytest.mark.parametrize("name", ["E0", "E1", "E2", "E3", "E5", "E7"])
+def test_mini_batch_schedule_only_for_multi_update_arms(name):
     c = cfg(name, groups_per_rollout=16)
     c.pop("num_iterations", None)
     with pytest.raises(ValueError):
@@ -142,3 +142,16 @@ def test_mb16_pair_differs_only_in_epsilon_high():
     for c in (a, b):
         t = validate_treatment(c)
         assert t["groups_per_rollout"] == 16 and t["num_iterations"] == 1 and t["learning_rate"] is None
+
+
+@pytest.mark.parametrize("arm", ["E6", "E8"])
+def test_mb16_dynamic_sampling_configs_match_their_k2_versions(arm):
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[1] / "configs"
+    mb = yaml.safe_load((root / f"ice_olmo_1b_{arm}-MB16.yaml").read_text())
+    k2 = yaml.safe_load((root / f"ice_olmo_1b_{arm}-K2.yaml").read_text())
+    assert {k for k in set(mb) | set(k2) if mb.get(k) != k2.get(k)} == {
+        "groups_per_rollout", "num_iterations", "learning_rate"}
+    t = validate_treatment(mb)
+    assert t["groups_per_rollout"] == 16 and t["num_iterations"] == 1 and t["learning_rate"] is None

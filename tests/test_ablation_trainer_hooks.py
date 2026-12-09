@@ -21,6 +21,7 @@ ROW = {"prompt": "p", "ground_truth": "1"}
 def make(tmp_path, monkeypatch, outputs, shaped=None, dynamic=True, target=10**6, groups=1):
     t = AblationTrainer.__new__(AblationTrainer)
     t.groups_per_rollout = groups
+    t.pad_token_id = EOS
     t.model = SimpleNamespace(training=True)
     t.accelerator = SimpleNamespace(num_processes=1)
     t.args = SimpleNamespace(seed=42, generation_batch_size=4 * groups)
@@ -116,3 +117,42 @@ def test_mini_batch_rollout_checks_group_layout(tmp_path, monkeypatch):
     mixed = [dict(prompt=f"q{i % 2}", ground_truth="1") for i in range(8)]
     with pytest.raises(ValueError):
         t._generate_and_score_completions(mixed)  # prompts are not in blocks of four
+
+
+def test_mini_batch_dynamic_sampling_refills_informative_groups(tmp_path, monkeypatch):
+    rows = [dict(prompt=f"q{g}", ground_truth="1") for g in range(2) for _ in range(4)]
+    first = out([10] * 4 + [20] * 4, [1, -1, 1, -1] + [0.0] * 4)   # group 2 has no signal
+    refill = out([30] * 4, [-1, 1, -1, 1])                          # wider: forces padding
+    t = make(tmp_path, monkeypatch, [first, refill], dynamic=True, groups=2)
+    res = t._generate_and_score_completions(rows)
+    assert t.ledger.attempts == 3 and t.ledger.rejected_tokens == 80
+    assert t.ledger.tokens == 40 + 80 + 120
+    assert res["completion_ids"].shape == (8, 30)
+    assert res["advantages"].tolist() == [1, -1, 1, -1, -1, 1, -1, 1]
+    # Right padding keeps the first group's ten tokens in front, then EOS padding.
+    assert res["completion_ids"][0, :9].tolist() == [1] * 9 and res["completion_ids"][0, 9:].eq(EOS).all()
+    # The DAPO normalizer is the average completion tokens per optimizer step.
+    assert res["num_items_in_batch"].item() == (40 + 120) / 2
+
+
+def test_mini_batch_overlong_arm_judges_groups_by_correctness(tmp_path, monkeypatch):
+    shaped = OverlongShapedReward(lambda c, ground_truth: [], 192, 40)
+    rows = [dict(prompt=f"q{g}", ground_truth="1") for g in range(2) for _ in range(4)]
+    first = out([100] * 8, [0.7, -1.5, 0.4, 0.4, 1, -1, 1, -1], correct=[1.0] * 4 + [1.0, 0.0, 1.0, 0.0])
+    refill = out([50] * 4, [1, -1, 1, -1], correct=[0.0, 1.0, 0.0, 1.0])
+    t = make(tmp_path, monkeypatch, [first, refill], shaped=shaped, groups=2)
+    res = t._generate_and_score_completions(rows)
+    assert t.ledger.attempts == 3 and t.ledger.rejected_tokens == 400
+    assert res["advantages"].tolist() == [1, -1, 1, -1, 1, -1, 1, -1]
+
+
+def test_merge_pads_prompts_left_and_completions_right():
+    from train_ice_ablation import _merge_rows
+    a = {"prompt_ids": torch.tensor([[5, 6]]), "completion_ids": torch.tensor([[1, 2, 3]]),
+         "old_per_token_logps": torch.tensor([[0.5, 0.5, 0.5]]), "num_items_in_batch": torch.tensor(3)}
+    b = {"prompt_ids": torch.tensor([[4, 5, 6]]), "completion_ids": torch.tensor([[1]]),
+         "old_per_token_logps": torch.tensor([[0.5]]), "num_items_in_batch": torch.tensor(1)}
+    m = _merge_rows([a, b], pad_id=0)
+    assert m["prompt_ids"].tolist() == [[0, 5, 6], [4, 5, 6]]
+    assert m["completion_ids"].tolist() == [[1, 2, 3], [1, 0, 0]]
+    assert m["old_per_token_logps"].tolist() == [[0.5, 0.5, 0.5], [0.5, 0.0, 0.0]]
