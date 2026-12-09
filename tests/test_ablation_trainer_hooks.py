@@ -186,3 +186,15 @@ def test_tail_mask_keeps_the_stop_decision_token(tmp_path, monkeypatch):
     assert res["completion_mask"][0].tolist() == [1, 1, 1, 1, 1, 1, 0, 0, 0]
     assert res["completion_mask"][1].tolist() == [1, 1, 1, 1, 1, 0, 0, 0, 0]  # EOS follows: untouched
     assert round(t._metrics["train"]["answer_tail/masked_frac"][0], 4) == round(3 / 14, 4)
+
+
+def test_overlong_gate_zeroes_length_only_groups(tmp_path, monkeypatch):
+    shaped = OverlongShapedReward(lambda c, ground_truth: [], 192, 40)
+    # All wrong, different lengths: shaped advantages are nonzero but carry only the penalty.
+    length_only = out([20, 192, 20, 192], [0.9, -0.9, 0.9, -0.9], correct=[0.0] * 4)
+    mixed = out([20, 192, 20, 192], [1.2, -1.2, 0.3, -0.3], correct=[1.0, 0.0, 0.0, 1.0])
+    t = make(tmp_path, monkeypatch, [length_only, mixed], shaped=shaped, dynamic=False)
+    t.overlong_gate = True
+    assert t._generate_and_score_completions([ROW] * 4)["advantages"].tolist() == [0.0] * 4
+    assert t._generate_and_score_completions([ROW] * 4)["advantages"].tolist() == pytest.approx([1.2, -1.2, 0.3, -0.3])
+    assert t.ledger.attempts == 2 and t.ledger.rejected_tokens == 0  # both groups still count

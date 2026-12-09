@@ -1,0 +1,9 @@
+# E0 plus DAPO's soft overlong penalty, applied only within groups whose answers are not all
+# right or all wrong. E0-OP (penalty alone) collapses to answers of a few tokens: in all-wrong
+# groups the only signal is to be shorter. E8 avoids this through Dynamic Sampling.
+experiment: E0
+loss_type: grpo
+scale_rewards: group
+dynamic_sampling: false
+overlong_penalty: true
+overlong_gate: true

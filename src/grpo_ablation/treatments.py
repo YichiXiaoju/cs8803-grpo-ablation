@@ -12,12 +12,16 @@ can never fire. Two schedules do that:
 
 BASE_KEYS = ("experiment", "loss_type", "scale_rewards", "dynamic_sampling")
 OPTIONAL_KEYS = ("epsilon_high", "num_iterations", "overlong_filtering", "overlong_penalty", "learning_rate",
-                 "max_completion_length", "groups_per_rollout", "tail_mask")
+                 "max_completion_length", "groups_per_rollout", "tail_mask", "overlong_gate")
 # Single-change checks on top of E0 for the lock-in analysis:
 #   overlong_penalty: DAPO's soft overlong penalty alone (E8 combines it with four other changes);
 #   tail_mask: no gradient on completion tokens after the first final answer, except the one token
 #   right after it, where the policy decides to stop or continue. The reward is unchanged.
-E0_CHECKS = {"overlong_penalty", "tail_mask"}
+#   overlong_gate: with overlong_penalty, a group whose answers are all right or all wrong gets no
+#   gradient, so the penalty acts only within groups that also carry a correctness signal (as when
+#   Dynamic Sampling drops such groups in E8). Without it, the penalty alone collapses E0 to
+#   answers of a few tokens.
+E0_CHECKS = {"overlong_penalty", "tail_mask", "overlong_gate"}
 MULTI_UPDATE = ("E4C", "E4", "E6", "E8")
 MINI_BATCH = MULTI_UPDATE  # every multi-update arm may use the mini-batch schedule
 
@@ -58,6 +62,8 @@ def validate_treatment(overrides: dict) -> dict:
     for key in keys & E0_CHECKS - set(extra):
         if overrides[key] is not True:
             raise ValueError(f"{key} must be true when given")
+    if "overlong_gate" in keys and "overlong_penalty" not in keys:
+        raise ValueError("overlong_gate only applies with overlong_penalty")
     if keys - set(BASE_KEYS) - set(extra) - tunable:
         raise ValueError(f"{name} does not accept these fields: {sorted(keys - set(BASE_KEYS) - set(extra) - tunable)}")
     iterations = overrides.get("num_iterations", 1)
@@ -94,4 +100,5 @@ def validate_treatment(overrides: dict) -> dict:
         "max_completion_length": cap,
         "groups_per_rollout": groups,
         "tail_mask": bool(overrides.get("tail_mask", False)),
+        "overlong_gate": bool(overrides.get("overlong_gate", False)),
     }

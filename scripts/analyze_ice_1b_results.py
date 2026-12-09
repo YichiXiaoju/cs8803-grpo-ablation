@@ -19,7 +19,7 @@ from pathlib import Path
 
 from grpo_ablation.rewards import extract_first_number, text_after_first_answer
 
-RUN = re.compile(r"^(?P<arm>E\dC?|base)(?P<variant>-K2|-L512|-MB16|-OP|-TM)?(?:-s(?P<seed>\d+))?$")
+RUN = re.compile(r"^(?P<arm>E\dC?|base)(?P<variant>-K2|-L512|-MB16|-OPG|-OP|-TM)?(?:-s(?P<seed>\d+))?$")
 LOCKED_IN_PCT = 90  # validation truncation above this = answer, then repeat until the cap
 TREATMENT = {
     "base": "untrained model",
@@ -279,6 +279,10 @@ CLAIMS = [
      "E0", "E0-OP", "truncation_rate_pct", "answers cut off at the cap (%)"),
     ("Lock-in", OURS, "DAPO's soft overlong penalty alone keeps accuracy",
      "E0", "E0-OP", "accuracy_pct", "accuracy (%)"),
+    ("Lock-in", OURS, "The overlong penalty, gated to mixed-correctness groups, prevents lock-in",
+     "E0", "E0-OPG", "truncation_rate_pct", "answers cut off at the cap (%)"),
+    ("Lock-in", OURS, "The gated overlong penalty keeps accuracy",
+     "E0", "E0-OPG", "accuracy_pct", "accuracy (%)"),
     ("Lock-in", OURS, "Lock-in needs gradient on the answer tail (exploratory)",
      "E0", "E0-TM", "truncation_rate_pct", "answers cut off at the cap (%)"),
     ("Lock-in", OURS, "No gradient on the answer tail keeps accuracy (exploratory)",

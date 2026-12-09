@@ -22,7 +22,7 @@ def test_original_arms_unchanged():
     assert validate_treatment({"experiment": "E5", "loss_type": "grpo", "scale_rewards": "group",
                                "dynamic_sampling": True}) == {
         "epsilon_high": None, "num_iterations": 1, "overlong_filtering": False, "overlong_penalty": False,
-        "learning_rate": None, "max_completion_length": None, "groups_per_rollout": 1, "tail_mask": False}
+        "learning_rate": None, "max_completion_length": None, "groups_per_rollout": 1, "tail_mask": False, "overlong_gate": False}
 
 
 def test_e4_pair_differs_only_in_epsilon_high():
@@ -169,3 +169,15 @@ def test_lock_in_checks_change_one_thing_on_e0(arm, key):
         validate_treatment(cfg("E5", **{key: True}))
     with pytest.raises(ValueError, match="must be true"):
         validate_treatment(cfg("E0", **{key: False}))
+
+
+def test_overlong_gate_needs_the_penalty():
+    from pathlib import Path
+    import yaml
+    c = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs" / "ice_olmo_1b_E0-OPG.yaml").read_text())
+    t = validate_treatment(c)
+    assert t["overlong_penalty"] and t["overlong_gate"] and not t["tail_mask"]
+    with pytest.raises(ValueError, match="only applies with overlong_penalty"):
+        validate_treatment(cfg("E0", overlong_gate=True))
+    with pytest.raises(ValueError, match="E0 only"):
+        validate_treatment(cfg("E5", overlong_penalty=True, overlong_gate=True))

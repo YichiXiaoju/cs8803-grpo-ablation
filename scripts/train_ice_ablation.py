@@ -75,7 +75,7 @@ class StopOnBudget(TrainerCallback):
 
 class AblationTrainer(GRPOTrainer):
     def __init__(self, *args, ledger, dynamic_sampling, e0_tokens, shaped=None, groups_per_rollout=1,
-                 tail_mask=False, **kwargs):
+                 tail_mask=False, overlong_gate=False, **kwargs):
         super().__init__(*args, **kwargs)
         if self.accelerator.num_processes != 1 or self.args.generation_batch_size != 4 * groups_per_rollout:
             raise ValueError("The rollout protocol requires one process and four completions per sampled prompt.")
@@ -83,6 +83,9 @@ class AblationTrainer(GRPOTrainer):
         if tail_mask and (groups_per_rollout > 1 or dynamic_sampling):
             raise ValueError("The answer-tail mask is a single-change check on E0.")
         self.tail_mask = tail_mask
+        if overlong_gate and (shaped is None or dynamic_sampling or groups_per_rollout > 1):
+            raise ValueError("The overlong gate is a single-change check on E0 with the overlong penalty.")
+        self.overlong_gate = overlong_gate
         self.ledger = ledger
         self.dynamic_sampling = dynamic_sampling
         self.e0_tokens = e0_tokens
@@ -129,6 +132,10 @@ class AblationTrainer(GRPOTrainer):
             accepted = not self.dynamic_sampling or informative
             self.ledger.record(step, tokens, accepted)
             if accepted:
+                if getattr(self, "overlong_gate", False) and not informative:
+                    # Uniform correctness: the shaped rewards differ only by length, so drop the
+                    # group's gradient instead of training on the length penalty alone.
+                    result["advantages"] = torch.zeros_like(result["advantages"])
                 if getattr(self, "tail_mask", False):
                     self._mask_answer_tail(result)
                 return result
@@ -345,7 +352,7 @@ def main():
         train_dataset=train, eval_dataset=evaluation, processing_class=tokenizer,
         callbacks=[StopOnBudget(ledger, deadline)], ledger=ledger,
         dynamic_sampling=dynamic, e0_tokens=counts, groups_per_rollout=treatment["groups_per_rollout"],
-        tail_mask=treatment["tail_mask"],
+        tail_mask=treatment["tail_mask"], overlong_gate=treatment["overlong_gate"],
     )
     try:
         trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
