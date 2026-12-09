@@ -20,7 +20,8 @@ def write_eval(root, name, split, groups, cap=192):
                                                          for c in g["completions"]) / n}
     path = root / split / f"{name}-{split}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"summary": summary, "manifest": {"max_new_tokens": cap}, "groups": groups}))
+    manifest = {"max_new_tokens": cap, "indices": [[split, i] for i in range(len(groups))]}
+    path.write_text(json.dumps({"summary": summary, "manifest": manifest, "groups": groups}))
 
 
 def write_run(root, name, zero_std, entropy):
@@ -80,3 +81,12 @@ def test_length_split_first_marker_and_claims(tmp_path):
 
     arms = {(a["label"], a["split"]): a for a in aggregate(rows)}
     assert arms[("E0", "validation")]["locked_in_seeds"] == 0
+
+
+def test_running_evaluation_is_skipped(tmp_path):
+    g = group("8", [completion("Final answer: 8", 1.0, 100)] * 4)
+    write_eval(tmp_path, "E5", "validation", [g])
+    data = json.loads((tmp_path / "validation" / "E5-validation.json").read_text())
+    data["manifest"]["indices"].append(["validation", 1])  # one question still missing
+    (tmp_path / "validation" / "E5-validation.json").write_text(json.dumps(data))
+    assert collect(tmp_path) == []

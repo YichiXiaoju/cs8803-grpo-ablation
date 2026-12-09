@@ -148,6 +148,12 @@ def load_history(run_dir):
     return [x for x in json.loads(path.read_text())["log_history"] if "loss" in x]
 
 
+def complete(path):
+    """An evaluation file is written as it goes; use it only once every question is in."""
+    data = json.loads(path.read_text())
+    return len(data["groups"]) == len(data["manifest"]["indices"])
+
+
 def collect(root):
     names = {p.name.rsplit(f"-{split}.json", 1)[0]
              for split in ("validation", "test") for p in (root / split).glob(f"*-{split}.json")}
@@ -160,6 +166,9 @@ def collect(root):
         train = training_metrics(root / "runs" / name, info)
         for split in ("validation", "test"):
             path = root / split / f"{name}-{split}.json"
+            if path.exists() and not complete(path):
+                print(f"skipping {path.name}: evaluation still running")
+                continue
             if path.exists():
                 rows.append({**info, "label": label(info), "treatment": TREATMENT[info["arm"]],
                              "split": split, **eval_metrics(path), **train})
