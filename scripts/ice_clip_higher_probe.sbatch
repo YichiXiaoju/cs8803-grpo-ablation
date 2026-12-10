@@ -9,6 +9,7 @@
 
 set -euo pipefail
 root="${1:?Specify the checkout directory}"
+shift  # remaining arguments go to every probe run, e.g. --iterations 2 --learning-rate 5e-7
 study="$(readlink -f "$HOME/scratch")/grpo-e0-ablation"
 output="$study/e4-probe/$SLURM_JOB_ID"
 export HF_HOME="$study/hf"
@@ -18,7 +19,7 @@ export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
 python="$study/env/bin/python"
 cd "$root"
 for bound in 0.20 0.28; do
-  "$python" scripts/probe_ice_clip_higher.py --epsilon-high "$bound" --output "$output/$bound"
+  "$python" scripts/probe_ice_clip_higher.py --epsilon-high "$bound" "$@" --output "$output/$bound"
 done
 "$python" - "$output" <<'PY'
 import json

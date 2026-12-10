@@ -1,0 +1,7 @@
+# E0 plus DAPO's soft overlong penalty only (0 up to 152 tokens, linear to -1 at the 192 cap).
+# Single-change check for the lock-in analysis: E8 combines this penalty with four other changes.
+experiment: E0
+loss_type: grpo
+scale_rewards: group
+dynamic_sampling: false
+overlong_penalty: true

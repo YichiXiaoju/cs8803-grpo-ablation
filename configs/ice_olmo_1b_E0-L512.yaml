@@ -1,0 +1,6 @@
+# Length-cap sensitivity: E0 with a 512-token cap at the same completion-token budget.
+experiment: E0
+loss_type: grpo
+scale_rewards: group
+dynamic_sampling: false
+max_completion_length: 512

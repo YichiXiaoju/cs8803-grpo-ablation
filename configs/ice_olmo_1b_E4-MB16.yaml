@@ -1,0 +1,9 @@
+# E4 (Clip-Higher) with DAPO's update schedule instead of TRL reuse: 16 prompts
+# (64 completions) are sampled at once and spent over 16 optimizer steps, each
+# completion used once. Same peak LR as E0 and DAPO (1e-6). Compare with E4C-MB16.
+experiment: E4
+loss_type: grpo
+scale_rewards: group
+dynamic_sampling: false
+epsilon_high: 0.28
+groups_per_rollout: 16

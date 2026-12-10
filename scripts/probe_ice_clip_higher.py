@@ -62,6 +62,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=64)
     parser.add_argument("--iterations", type=int, default=8)
+    parser.add_argument("--learning-rate", type=float, help="Override the baseline peak learning rate.")
     cli = parser.parse_args()
     if cli.iterations < 2 or cli.steps < cli.iterations or cli.steps % cli.iterations:
         parser.error("steps must be a positive multiple of iterations, and iterations must be at least two")
@@ -89,7 +90,7 @@ def main():
         max_completion_length=cfg["max_completion_length"],
         temperature=cfg["temperature"],
         top_p=cfg["top_p"],
-        learning_rate=cfg["learning_rate"],
+        learning_rate=cli.learning_rate or cfg["learning_rate"],
         lr_scheduler_type="constant",
         beta=cfg["beta"],
         epsilon=cfg["epsilon"],

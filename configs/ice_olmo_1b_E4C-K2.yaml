@@ -1,0 +1,9 @@
+# Rerun of E4C after the K=4, LR=1e-6 run diverged to 0% accuracy.
+# Two updates per rollout at half the E0 peak LR keep the per-rollout step size of E0.
+experiment: E4C
+loss_type: grpo
+scale_rewards: group
+dynamic_sampling: false
+epsilon_high: 0.20
+num_iterations: 2
+learning_rate: 5.0e-7
