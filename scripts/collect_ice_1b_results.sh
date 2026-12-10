@@ -12,21 +12,25 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/validation" "$stage/test" "$stage/runs"
 cp "$e0" "$stage/validation/E0-validation.json"
-for f in "$study"/validation/*/*-validation.json; do cp "$f" "$stage/validation/"; done
 shopt -s nullglob
+for f in "$study"/validation/*/*-validation.json; do cp "$f" "$stage/validation/"; done
 for f in "$study"/test/*/*-test.json; do cp "$f" "$stage/test/"; done
 for run in "$study"/runs/*/; do
   name="$(basename "$run")"
   [[ "$name" == *smoke* ]] && continue
   [[ -f "$run/summary.json" ]] || continue
   mkdir -p "$stage/runs/$name"
-  for f in summary.json manifest.json trainer_state-final.json; do
+  for f in summary.json manifest.json trainer_state-final.json rollout_tokens.jsonl; do
     [[ -f "$run/$f" ]] && cp "$run/$f" "$stage/runs/$name/"
   done
   # Seed runs keep their log history only inside the newest checkpoint.
   if [[ ! -f "$stage/runs/$name/trainer_state-final.json" ]]; then
-    last="$(ls -d "$run"/trainer/checkpoint-*/ 2>/dev/null | sort -V | tail -1)"
-    [[ -n "$last" ]] && cp "$last/trainer_state.json" "$stage/runs/$name/trainer_state-final.json"
+    last="$(printf '%s\n' "$run"/trainer/checkpoint-*/trainer_state.json | sort -V | tail -1)"
+    if [[ -n "$last" ]]; then
+      cp "$last" "$stage/runs/$name/trainer_state-final.json"
+    else
+      printf 'No trainer state for %s\n' "$name" >&2
+    fi
   fi
 done
 tar czf "$out" -C "$stage" .

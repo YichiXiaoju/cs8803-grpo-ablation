@@ -11,7 +11,7 @@ thick line, so a seed that behaves differently stays visible.
 
 import statistics as st
 
-from analyze_ice_1b_results import binned, load_history, parse_run
+from analyze_ice_1b_results import add_completion_budget_progress, binned, load_history, parse_run
 
 BASE = "#3b3b3b"
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]  # validated categorical order
@@ -74,25 +74,29 @@ def _letter(ax, letter, heading=None):
         ax.text(0.02, 1.07, heading, transform=ax.transAxes, fontsize=7.5, ha="left", va="bottom", color=INK)
 
 
-def _traces(root, runs, keys, x_key, scale):
+def _traces(root, runs, keys, completion_budget, scale):
     traces = []
     for run in runs:
-        history = load_history(root / "runs" / run)
+        run_dir = root / "runs" / run
+        history = load_history(run_dir)
+        if completion_budget:
+            history = add_completion_budget_progress(run_dir, history)
         key = next((k for k in keys if any(k in x for x in history)), None)
         if key is None:
             continue
-        xs, ys = binned(history, key, bins=50, x_key=x_key)
+        xs, ys = binned(history, key, bins=50,
+                        progress_key="completion_budget_fraction" if completion_budget else None)
         if xs:
             traces.append(dict(zip(xs, [y * scale for y in ys])))
     return traces
 
 
-def _curve_panel(ax, root, series, keys, x_key=None, scale=1.0):
+def _curve_panel(ax, root, series, keys, completion_budget=False, scale=1.0):
     """series: (label, runs, colour). Thin line per seed and a thick mean when there are several."""
     keys = keys if isinstance(keys, tuple) else (keys,)
     drawn = False
     for label, runs, color in series:
-        traces = _traces(root, runs, keys, x_key, scale)
+        traces = _traces(root, runs, keys, completion_budget, scale)
         if not traces:
             continue
         drawn = True
@@ -111,7 +115,7 @@ def _curve_panel(ax, root, series, keys, x_key=None, scale=1.0):
     return drawn
 
 
-def _curves(root, out, name, panels, keys, ylabel, caption, ylim=None, scale=1.0, x_key=None,
+def _curves(root, out, name, panels, keys, ylabel, caption, ylim=None, scale=1.0, completion_budget=False,
             xlabel="Training progress (%)", width=DOUBLE, height=2.05, legend_loc="best"):
     import matplotlib.pyplot as plt
     panels = [p for p in panels if any(runs for _, runs, _ in p[1])]
@@ -121,7 +125,7 @@ def _curves(root, out, name, panels, keys, ylabel, caption, ylim=None, scale=1.0
     fig, axes = plt.subplots(1, len(panels), figsize=(width, height), sharey=True, squeeze=False)
     any_drawn, shown = False, None
     for i, (ax, (heading, series)) in enumerate(zip(axes[0], panels)):
-        any_drawn |= _curve_panel(ax, root, series, keys, x_key, scale)
+        any_drawn |= _curve_panel(ax, root, series, keys, completion_budget, scale)
         if len(panels) > 1 or heading:
             _letter(ax, "abcdef"[i], heading)
         ax.set_xlabel(xlabel)
@@ -354,9 +358,9 @@ def make_figures(rows, root, out):
     _curves(root, out, "reward_vs_budget", [
         (None, [s("E0", seeds("E0"), BASE), s("E5 Dynamic Sampling", seeds("E5"), SERIES[1])]),
     ], "rewards/reward_func/mean", "Mean training reward", (
-        "Training reward against the share of the generation budget used. Tokens of groups rejected by "
-        "Dynamic Sampling count toward the budget, so both arms are compared at equal generation cost."),
-        ylim=(0, 0.8), x_key="num_tokens", xlabel="Generation budget used (%)", width=SINGLE, height=2.2,
+        "Training reward against the share of the completion-token budget used. The rollout ledger counts "
+        "accepted and rejected groups. Curves show seeds with both training logs and rollout ledgers."),
+        ylim=(0, 0.8), completion_budget=True, xlabel="Completion-token budget used (%)", width=SINGLE, height=2.2,
         legend_loc="lower right")
 
     _curves(root, out, "entropy_curves", [

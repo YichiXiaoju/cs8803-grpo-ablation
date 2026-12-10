@@ -93,7 +93,7 @@ def test_running_evaluation_is_skipped(tmp_path):
 
 
 def test_clip_activity_and_ladder(tmp_path):
-    from analyze_ice_1b_results import binned, ladders
+    from analyze_ice_1b_results import ladders
     g = lambda acc: [group("8", [completion("Final answer: 8", 1.0, 100)] * acc  # noqa: E731
                            + [completion("Final answer: 5", 0.0, 100)] * (4 - acc))]
     for name, acc in (("E4C-MB16", 2), ("E4-MB16", 3), ("E4C-MB16-s43", 1), ("E4-MB16-s43", 3)):
@@ -113,6 +113,24 @@ def test_clip_activity_and_ladder(tmp_path):
     assert mb[0]["validation_mean"] == 37.5 and "validation_step_change" not in mb[0]
     assert mb[1]["validation_step_change"] == 37.5  # (+25 on seed 42, +50 on seed 43) / 2
     assert "validation_mean" not in mb[2]  # unfinished rungs stay empty
-    xs, ys = binned(history, "reward", bins=4, x_key="num_tokens")
-    # Token shares are 0.25, 0.5, 0.75 and 1.0: the first bin is empty, the last holds two logs.
-    assert xs == [37.5, 62.5, 87.5] and [round(y, 6) for y in ys] == [0.0, 0.1, 0.25]
+
+
+def test_reward_progress_uses_completion_budget_and_counts_rejected_groups(tmp_path):
+    from analyze_ice_1b_results import add_completion_budget_progress, binned
+
+    history = [{"step": 1, "num_tokens": 60, "reward": 0.25},
+               {"step": 2, "num_tokens": 85, "reward": 0.50},
+               {"step": 3, "num_tokens": 100, "reward": 0.75}]
+    (tmp_path / "summary.json").write_text(json.dumps({"target_completion_tokens": 100}))
+    assert add_completion_budget_progress(tmp_path, history) == []
+
+    # Step 0 rejects its first group. Step 2 only rejects, so its attempted
+    # tokens count toward the run's budget without producing a reward log.
+    attempts = [(0, False, 10), (0, True, 20), (1, True, 55), (2, False, 101)]
+    ledger = [{"optimizer_step_before": step, "accepted": accepted, "cumulative_completion_tokens": total}
+              for step, accepted, total in attempts]
+    (tmp_path / "rollout_tokens.jsonl").write_text("\n".join(map(json.dumps, ledger)))
+    plotted = add_completion_budget_progress(tmp_path, history)
+    assert [row["completion_budget_fraction"] for row in plotted] == [0.2, 0.55]
+    xs, ys = binned(plotted, "reward", bins=4, progress_key="completion_budget_fraction")
+    assert (xs, ys) == ([12.5, 62.5], [0.25, 0.50])

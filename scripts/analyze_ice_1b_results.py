@@ -157,6 +157,28 @@ def load_history(run_dir):
     return [x for x in json.loads(path.read_text())["log_history"] if "loss" in x]
 
 
+def add_completion_budget_progress(run_dir, history):
+    ledger = run_dir / "rollout_tokens.jsonl"
+    summary = run_dir / "summary.json"
+    if not history or not ledger.is_file() or not summary.is_file():
+        return []
+    budget = json.loads(summary.read_text()).get("target_completion_tokens")
+    if not budget:
+        return []
+
+    # E0 and E5 generate one accepted group per update. Trainer logs the completed
+    # step, so its reward includes every attempt made before that step incremented.
+    progress = {}
+    with ledger.open() as handle:
+        for line in handle:
+            attempt = json.loads(line)
+            if attempt["accepted"]:
+                step = attempt["optimizer_step_before"] + 1
+                progress[step] = min(attempt["cumulative_completion_tokens"] / budget, 1.0)
+    return [{**row, "completion_budget_fraction": progress[row["step"]]}
+            for row in history if row.get("step") in progress]
+
+
 def complete(path):
     """An evaluation file is written as it goes; use it only once every question is in."""
     data = json.loads(path.read_text())
@@ -399,18 +421,14 @@ def write_csv(path, rows):
             writer.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in row.items()})
 
 
-def binned(history, key, bins=40, x_key=None):
+def binned(history, key, bins=40, progress_key=None):
     """Average `key` in equal bins of training progress.
 
-    Progress is the log index, or with x_key the share of that cumulative counter's final value
-    (num_tokens counts every generation, so Dynamic Sampling's rejected groups move it too).
+    Progress is the log index or the fractional progress stored under progress_key.
     """
-    if x_key:
-        total = max((x[x_key] for x in history if x.get(x_key) is not None), default=0)
-        if not total:
-            return [], []
-        pts = [(x[x_key] / total, x[key]) for x in history
-               if x.get(key) is not None and x.get(x_key) is not None]
+    if progress_key:
+        pts = [(x[progress_key], x[key]) for x in history
+               if x.get(key) is not None and x.get(progress_key) is not None]
         xs, ys = [], []
         for b in range(bins):
             vals = [v for f, v in pts if b / bins <= f < (b + 1) / bins or (b == bins - 1 and f == 1)]

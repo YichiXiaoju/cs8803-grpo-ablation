@@ -97,7 +97,7 @@ This writes:
 - `claims.csv` and `claims.md`: each claim of Dr. GRPO and DAPO next to the matching measurement here, with per-seed differences on the seeds both arms share. Each row is marked as the paper's main claim, its mechanism, or our own check.
 - `lock_in_diagnostics.csv` and `.md` (`scripts/diagnose_lock_in.py`): how responses continue after their first answer and how that affects the reward.
 - `ladders.csv` and `ladders.md`: DAPO-style cumulative ablation (control, + Clip-Higher, + Dynamic Sampling, + the rest of E8) for both update schedules.
-- Figures, each as a vector PDF for the report and a PNG (`scripts/ice_1b_figures.py`): `accuracy_*`, `length_by_correctness_validation`, `length_curves`, `zero_gradient_groups`, `reward_vs_budget`, `entropy_curves`, `truncation_curves`, `multi_update_*` and `length_cap_sensitivity`. `FIGURES.md` holds a suggested caption for each.
+- Figures, each as a vector PDF for the report and a PNG (`scripts/ice_1b_figures.py`): `accuracy_*`, `length_by_correctness_validation`, `length_curves`, `zero_gradient_groups`, `entropy_curves`, `truncation_curves`, `multi_update_*` and `length_cap_sensitivity`. The analysis also generates `reward_vs_budget` from training logs and their completion-token ledgers when available. `FIGURES.md` holds a suggested caption for each.
 
 Per-answer records are about 3 MB per run, so they stay on ICE rather than in Git.
 
@@ -131,7 +131,7 @@ The test split of the seed-42 E0 is missing because its model is kept outside th
 *Test accuracy of every arm (879 questions × 4 samples). Open circles: training seeds; bar: their mean; filled circles: arms with one seed; dashed line: E0 mean.*
 
 **Findings.** Arms with one seed (E1, K=2, K=4, 512-token cap) are marked as such.
-1. **Dynamic Sampling** beats E0 on every seed (+4.6 on validation, +2.8 to +6.1 per seed) and reaches E0's final training reward after about a tenth of the generation budget (`reward_vs_budget.png`). In E0, 50–60% of groups give no gradient late in training, and one seed spent half its budget with almost every group all wrong.
+1. **Dynamic Sampling** beats E0 on every seed (+4.6 on validation, +2.8 to +6.1 per seed). In E0, 50–60% of groups give no gradient late in training, and one seed spent half its budget with almost every group all wrong.
 2. **The DAPO-style recipe with DAPO's update schedule** (E8-MB16) beats E0 on every seed (+4.4 on validation; +0.9, +7.8, +4.6 per seed), has the best test accuracy of the three-seed arms, and never locks in. It matches Dynamic Sampling alone (E5, 56.7 / 56.4), so in this setting its gain comes mainly from Dynamic Sampling. On seed 42 alone it looked 4 points worse than E5; the other two seeds reverse that. Adding DAPO's components one at a time under its schedule (`ladders.md`, three seeds per rung) gives 54.2 for the control, −1.1 for Clip-Higher, +3.2 for Dynamic Sampling and +0.3 for the remaining components on validation (test: −2.9, +5.1, +1.1). Our order differs from DAPO's, which adds Dynamic Sampling last. As in DAPO's Table 1, Dynamic Sampling is the largest single step; unlike it, Clip-Higher does not help.
 
    ![DAPO's cumulative ablation](studies/ice_1b_ablation/results/dapo_ladder.png)

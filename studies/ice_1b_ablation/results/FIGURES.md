@@ -12,8 +12,6 @@ Each figure exists as a vector PDF (for the report) and a PNG. Suggested caption
 
 **zero_gradient_groups.pdf** — Share of sampled groups whose four answers are all right or all wrong, so GRPO gets no gradient from them. For E5 the curve averages every attempted group, including those Dynamic Sampling rejects. Seed-42 E0 kept no training log.
 
-**reward_vs_budget.pdf** — Training reward against the share of the generation budget used. Tokens of groups rejected by Dynamic Sampling count toward the budget, so both arms are compared at equal generation cost.
-
 **entropy_curves.pdf** — Policy entropy during training. (a) With one update per rollout the importance ratio is 1 and clipping never acts. (b, c) Clip-Higher against its symmetric-clip control when each rollout is reused twice (b) or spent over 16 mini-batches as in DAPO (c).
 
 **length_curves.pdf** — Mean completion length during training, all answers together (the training logs do not separate correct and wrong answers). Seeds that jump to the 192-token cap have locked in: they answer, then keep writing until the cap.
