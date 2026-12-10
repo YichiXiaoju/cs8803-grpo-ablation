@@ -1,8 +1,8 @@
-# What Dr. GRPO and DAPO Change in GRPO
+# CS 8803 · Team T26 — What Dr. GRPO and DAPO Change in GRPO
 
 **A component ablation on OLMo 2 1B and GSM8K under a matched token budget**
 
-Georgia Tech CS 8803 Deep Reinforcement Learning · Team T26
+Georgia Tech · Deep Reinforcement Learning
 
 [Key results](#key-results) · [Experiment setup](#experiment-setup) · [Reproduce on ICE](#reproducing-the-runs) · [Full results and figures](studies/ice_1b_ablation/results/)
 
